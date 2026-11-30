@@ -37,10 +37,10 @@ _mod.__spec__ = _spec
 sys.modules[__name__] = _mod
 
 from copy import deepcopy
-
 from opendbc.car.vinfast.values import CAR
-_mod.FINGERPRINTS[CAR.VINFAST_VF8_PLUS] = list(_mod.FINGERPRINTS[CAR.VINFAST_VF6])
-_mod.FW_VERSIONS[CAR.VINFAST_VF8_PLUS] = {}
-# VF8 Eco shares the VF8 CAN layout and firmware. Selected from the car list.
-_mod.FINGERPRINTS[CAR.VINFAST_VF8_ECO] = deepcopy(_mod.FINGERPRINTS[CAR.VINFAST_VF8])
-_mod.FW_VERSIONS[CAR.VINFAST_VF8_ECO] = deepcopy(_mod.FW_VERSIONS[CAR.VINFAST_VF8])
+
+# VF8 Plus shares VF6 CAN layout; VF8 Eco shares VF8 CAN layout and firmware.
+_mod.FINGERPRINTS.setdefault(CAR.VINFAST_VF8_PLUS, list(_mod.FINGERPRINTS[CAR.VINFAST_VF6]))
+_mod.FW_VERSIONS.setdefault(CAR.VINFAST_VF8_PLUS, {})
+_mod.FINGERPRINTS.setdefault(CAR.VINFAST_VF8_ECO, deepcopy(_mod.FINGERPRINTS[CAR.VINFAST_VF8]))
+_mod.FW_VERSIONS.setdefault(CAR.VINFAST_VF8_ECO, deepcopy(_mod.FW_VERSIONS[CAR.VINFAST_VF8]))

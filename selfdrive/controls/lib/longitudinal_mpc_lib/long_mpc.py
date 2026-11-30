@@ -90,6 +90,20 @@ def get_stopped_equivalence_factor(v_lead):
 def get_safe_obstacle_distance(v_ego, t_follow):
   return (v_ego**2) / (2 * COMFORT_BRAKE) + t_follow * v_ego + STOP_DISTANCE
 
+def get_lead_danger_factor(v_ego, t_follow, t_danger=None):
+  """Scale LEAD_DANGER_FACTOR so the danger constraint stays anchored at t_danger.
+
+  When t_follow > t_danger (e.g. VN legal follow), desired_dist_comfort uses t_follow
+  so the car glides gently to the legal gap, while the asymmetric danger-zone slack
+  constraint stays at LEAD_DANGER_FACTOR * desired_dist(v_ego, t_danger) instead of
+  triggering hard braking on far leads.
+  """
+  if t_danger is None or t_danger >= t_follow:
+    return LEAD_DANGER_FACTOR
+  v = np.maximum(v_ego, 0.0)
+  t_d = max(float(t_danger), 0.0)
+  return LEAD_DANGER_FACTOR * (get_safe_obstacle_distance(v, t_d) / get_safe_obstacle_distance(v, t_follow))
+
 def gen_long_model():
   model = AcadosModel()
   model.name = MODEL_NAME
@@ -318,9 +332,13 @@ class LongitudinalMpc:
     lead_xv = self.extrapolate_lead(x_lead, v_lead, a_lead, a_lead_tau)
     return lead_xv
 
-  def update(self, radarstate, v_cruise, personality=log.LongitudinalPersonality.standard, t_follow=None):
+  def update(self, radarstate, v_cruise, personality=log.LongitudinalPersonality.standard, t_follow=None, t_danger=None):
     if t_follow is None:
       t_follow = get_T_FOLLOW(personality)
+    if t_danger is None:
+      t_danger = t_follow
+    else:
+      t_danger = max(0.0, min(float(t_danger), float(t_follow)))
     v_ego = self.x0[1]
     self.status = radarstate.leadOne.status or radarstate.leadTwo.status
 
@@ -366,7 +384,11 @@ class LongitudinalMpc:
     self.params[:,2] = np.min(x_obstacles, axis=1)
     self.params[:,3] = np.copy(self.a_prev)
     self.params[:,4] = t_follow
-    self.params[:,5] = LEAD_DANGER_FACTOR
+    if t_danger < t_follow:
+      v_ref = self.v_solution if abs(self.v_solution[0] - v_ego) < 2.0 else np.full(N + 1, v_ego)
+      self.params[:,5] = get_lead_danger_factor(v_ref, t_follow, t_danger)
+    else:
+      self.params[:,5] = LEAD_DANGER_FACTOR
 
     self.run()
     if (np.any(lead_xv_0[FCW_IDXS,0] - self.x_sol[FCW_IDXS,0] < CRASH_DISTANCE) and

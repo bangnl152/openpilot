@@ -38,7 +38,7 @@ _A_TOTAL_MAX_BP = [20., 40.]
 # Thresholds still need committed stop intent so green/coast approaches do not
 # brake early, but they must trigger during the approach: while this reads False
 # the softening below is what is applied instead.
-VF_REDLIGHT_FINGERPRINTS = {"VINFAST_VF8", "VINFAST_VF8_PLUS", "VINFAST_VF9"}
+VF_REDLIGHT_FINGERPRINTS = {"VINFAST_VF8", "VINFAST_VF8_ECO", "VINFAST_VF8_PLUS", "VINFAST_VF9"}
 VF_REDLIGHT_ACCEL_SCALE = 1.03
 VF_REDLIGHT_BRAKE_PROB = 0.60
 # The model path is "short" relative to where a free-driving prediction would end,
@@ -123,15 +123,22 @@ def get_max_accel(v_ego, vinfast=False):
 
 
 def limit_vf_highway_cruise_brake(a_target: float, v_ego: float, *, vinfast: bool, cruise: bool,
-                                  should_stop: bool, fcw: bool, red_light: bool) -> float:
+                                  should_stop: bool, fcw: bool, red_light: bool,
+                                  prev_a: float | None = None, dt: float = DT_MDL) -> float:
   """Keep a VinFast set-speed brake from becoming a hard stop on the highway.
 
   Lead following, a stop request, FCW, and a committed red light are unchanged.
+  When raising a deeper brake (e.g. a brief lead dropout mid-brake) up to the
+  cruise floor, ease out at HIGHWAY_BRAKE_RELEASE_SLEW instead of snapping.
   """
   if not vinfast or not cruise or should_stop or fcw or red_light or a_target >= 0.0:
     return float(a_target)
   floor = float(np.interp(v_ego, VF_HIGHWAY_DECEL_BP, VF_HIGHWAY_DECEL_V))
-  return float(max(a_target, floor))
+  if a_target >= floor:
+    return float(a_target)
+  if prev_a is not None and prev_a < floor:
+    return float(max(a_target, min(floor, prev_a + HIGHWAY_BRAKE_RELEASE_SLEW * dt)))
+  return float(floor)
 
 
 def is_vf_red_light_slowdown(sm, CP) -> bool:
@@ -208,7 +215,12 @@ def apply_vf_late_brake(sm, CP, a_target: float, red_light: bool) -> float:
   if red_light:
     return float(a_target * vf_red_light_accel_scale(sm['carState'].vEgo))
 
-  return float(a_target * vf_mild_decel_scale(a_target))
+  scale = vf_mild_decel_scale(a_target)
+  lead = sm['radarState'].leadOne
+  if lead.status and float(lead.vLead) < 0.5:
+    # Finishing a stop behind a stopped car is not braking onset: fade softening out by 10 m.
+    scale = float(np.interp(float(lead.dRel), [10.0, 18.0], [1.0, scale]))
+  return float(a_target * scale)
 
 
 # popv2 levels off short of the set speed once the road is a highway.
@@ -251,7 +263,7 @@ def slew_highway_accel(previous: float, target: float, dt: float, *, snap: bool)
 # (683068420a0d15ba 00000012/18: green light, lead rolled at 46 s, MRR had it 3 m out and
 # at 1.2 m/s by 52 s, the model released at 56.3 s). Once MRR confirms the same track has
 # left and the MPC is not stopping, the model gets this long to agree before the MPC goes.
-VF_RADAR_LAUNCH_FINGERPRINTS = {"VINFAST_VF8", "VINFAST_VF9"}
+VF_RADAR_LAUNCH_FINGERPRINTS = {"VINFAST_VF8", "VINFAST_VF8_ECO", "VINFAST_VF9"}
 VF_RADAR_LAUNCH_MOVED_M = 3.0      # [m] same track, from the closest range seen at this stop
 VF_RADAR_LAUNCH_VLEAD = 0.8        # [m/s]
 VF_RADAR_LAUNCH_HOLD_S = 1.5       # [s] model still stopping after that
@@ -434,7 +446,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     if force_slow_decel:
       v_cruise = 0.0
 
+    t_personality = get_T_FOLLOW(sm['selfdriveState'].personality)
     t_follow = None
+    t_danger = None
     if self.CP.brand == "vinfast":
       if self.vf_stop_lead_adjust_override is not None:
         self.mpc.stop_lead_obstacle_adjust_m = float(self.vf_stop_lead_adjust_override)
@@ -442,9 +456,11 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
         self.mpc.stop_lead_obstacle_adjust_m = vf_stop_lead_adjust_m(
           sm['selfdriveState'].personality, self.CP.carFingerprint)
       if VN_LEGAL_FOLLOW and vn_follow_enabled():
-        # Highway floor: max(personality T_FOLLOW, legal 35/55/70/100 m). No-op below 60 km/h.
+        # Smooth highway floor anchored at Thông tư 38/2024 (35/55/70/100 m).
+        # Keep MPC's danger-zone constraint on personality T_FOLLOW so far leads approach gently.
         self.vn_follow_m = vn_min_follow_m(v_ego, self.vn_follow_m)
-        t_follow = effective_t_follow(v_ego, get_T_FOLLOW(sm['selfdriveState'].personality), self.vn_follow_m)
+        t_follow = effective_t_follow(v_ego, t_personality, self.vn_follow_m)
+        t_danger = t_personality
       else:
         self.vn_follow_m = None
     else:
@@ -452,7 +468,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
 
     self.mpc.set_weights(prev_accel_constraint, personality=sm['selfdriveState'].personality)
     self.mpc.set_cur_state(self.v_desired_filter.x, self.a_desired)
-    self.mpc.update(sm['radarState'], v_cruise, personality=sm['selfdriveState'].personality, t_follow=t_follow)
+    self.mpc.update(sm['radarState'], v_cruise, personality=sm['selfdriveState'].personality,
+                    t_follow=t_follow, t_danger=t_danger)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)
@@ -530,12 +547,13 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     output_a_target = limit_vf_highway_cruise_brake(
       output_a_target, v_ego, vinfast=self.CP.brand == "vinfast",
       cruise=self.mpc.source == LongitudinalPlanSource.cruise,
-      should_stop=self.output_should_stop, fcw=self.fcw, red_light=red_light)
+      should_stop=self.output_should_stop, fcw=self.fcw, red_light=red_light,
+      prev_a=(self.vf_brake.prev if self.vf_brake is not None else None), dt=self.dt)
     if self.vf_brake is not None:
       shaped = self.vf_brake.update(
         output_a_target, v_ego=v_ego, source=self.mpc.source,
         lead_one=sm['radarState'].leadOne, lead_two=sm['radarState'].leadTwo,
-        vn_active=self.vn_follow_m is not None, t_follow=get_T_FOLLOW(sm['selfdriveState'].personality),
+        vn_active=(t_follow is not None and t_follow > t_personality), t_follow=t_personality,
         fcw=self.fcw, should_stop=self.output_should_stop, dt=self.dt,
         floor_gain=brake_floor_gain(sm['selfdriveState'].personality, self.CP.carFingerprint),
         stop_gap=vf_stop_lead_gap_m(sm['selfdriveState'].personality, self.CP.carFingerprint))

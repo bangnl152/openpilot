@@ -202,6 +202,14 @@ def test_vinfast_highway_cruise_brake_is_capped():
                                         should_stop=False, fcw=False, red_light=False) == -2.0
   assert limit_vf_highway_cruise_brake(-2.0, 28.0, vinfast=True, cruise=True,
                                         should_stop=True, fcw=False, red_light=False) == -2.0
+  # Mid-brake lead dropout (e.g. -3.35 -> cruise): slew up smoothly instead of snapping to -0.8.
+  assert limit_vf_highway_cruise_brake(-3.38, 23.0, vinfast=True, cruise=True,
+                                        should_stop=False, fcw=False, red_light=False,
+                                        prev_a=-3.35, dt=0.05) == pytest.approx(-3.225)
+  # Never hold deeper than the planner's own release.
+  assert limit_vf_highway_cruise_brake(-2.0, 23.0, vinfast=True, cruise=True,
+                                        should_stop=False, fcw=False, red_light=False,
+                                        prev_a=-3.35, dt=0.05) == pytest.approx(-2.0)
 
 
 def test_vinfast_highway_overspeed_does_not_brake_hard():

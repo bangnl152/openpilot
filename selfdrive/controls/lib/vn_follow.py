@@ -24,56 +24,38 @@ _params_known = None
 # Must match long_mpc.STOP_DISTANCE.
 STOP_DISTANCE = 6.0
 
+VN_FOLLOW_RAMP_KPH = 55.0
 VN_FOLLOW_MIN_KPH = 60.0
-VN_FOLLOW_HYST_KPH = 2.0
-# (band_top_kph, gap_m). V=60 is 35 m; each later row is (prev_top, V].
+# Smooth piecewise-linear curve anchored at Thông tư 38/2024 Điều 11 dry-road gaps:
+#   60 km/h -> 35 m (T = 1.74 s), 80 -> 55 m (2.21 s), 100 -> 70 m (2.30 s), 120 -> 100 m (2.82 s).
+# Ramp-in from (55 km/h, 25 m) -> T_floor = 1.24 s (< Aggressive 1.25 s) keeps T continuous
+# across all personalities with zero step jumps at 60 / 80 / 100 km/h.
 VN_FOLLOW_TABLE = (
+  (55.0, 25.0),
   (60.0, 35.0),
   (80.0, 55.0),
   (100.0, 70.0),
   (120.0, 100.0),
 )
-# Lower edge of each gap band — used only when dropping the floor.
-VN_FOLLOW_LOWER_KPH = {
-  35.0: 60.0,
-  55.0: 60.0,
-  70.0: 80.0,
-  100.0: 100.0,
-}
 
 
 def vn_legal_follow_m(v_kph):
-  """Instantaneous legal min gap (m), or None below 60 km/h."""
-  if v_kph < VN_FOLLOW_MIN_KPH:
+  """Continuous legal min gap (m) from Thông tư 38/2024, or None below 55 km/h."""
+  v = float(v_kph)
+  if v < VN_FOLLOW_RAMP_KPH:
     return None
-  gap = VN_FOLLOW_TABLE[0][1]
-  for edge_kph, edge_gap in VN_FOLLOW_TABLE:
-    if v_kph <= edge_kph:
-      return edge_gap
-    gap = edge_gap
-  return gap
+  if v >= VN_FOLLOW_TABLE[-1][0]:
+    return VN_FOLLOW_TABLE[-1][1]
+  for (v0, d0), (v1, d1) in zip(VN_FOLLOW_TABLE, VN_FOLLOW_TABLE[1:], strict=False):
+    if v <= v1:
+      return d0 + (d1 - d0) * (v - v0) / (v1 - v0)
+  return VN_FOLLOW_TABLE[-1][1]
 
 
 def vn_min_follow_m(v_ego, prev_gap=None):
-  """Legal min gap with ~2 km/h drop hysteresis so 80/100 km/h edges do not chatter.
-
-  Raising the floor (entering a higher band) is immediate. Lowering it waits until
-  speed is VN_FOLLOW_HYST_KPH below the edge that required the previous floor.
-  """
-  v_kph = float(v_ego) * MS_TO_KPH
-  gap_now = vn_legal_follow_m(v_kph)
-  if prev_gap is None:
-    return gap_now
-  if gap_now is None:
-    if v_kph < VN_FOLLOW_MIN_KPH - VN_FOLLOW_HYST_KPH:
-      return None
-    return prev_gap
-  if prev_gap is None or gap_now >= prev_gap:
-    return gap_now
-  edge_kph = VN_FOLLOW_LOWER_KPH.get(prev_gap, VN_FOLLOW_MIN_KPH)
-  if v_kph <= edge_kph - VN_FOLLOW_HYST_KPH:
-    return gap_now
-  return prev_gap
+  """Continuous legal min gap (m) for v_ego (m/s). prev_gap kept for API compatibility."""
+  del prev_gap
+  return vn_legal_follow_m(float(v_ego) * MS_TO_KPH)
 
 
 def vn_t_follow_floor(v_ego, d_vn, stop_distance=STOP_DISTANCE):

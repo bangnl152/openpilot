@@ -12,7 +12,7 @@ from openpilot.common.realtime import DT_CTRL, DT_MDL
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl, LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_planner import (
   VF_MILD_DECEL_FLOOR, VF_MILD_DECEL_SCALE, VF_REDLIGHT_ENGAGE_FRAMES, VF_REDLIGHT_HOLD_FRAMES,
-  VF_STOP_LEAD_GAP_M, VF67_STOP_LEAD_GAP_M, LongitudinalPlanner, is_vf_red_light_slowdown,
+  VF_STOP_LEAD_GAP_M, LongitudinalPlanner, is_vf_red_light_slowdown,
   vf_mild_decel_scale, vf_stop_lead_adjust_m, vf_stop_lead_gap_m)
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE, STOP_LEAD_MIN_GAP
 from openpilot.selfdrive.modeld.constants import ModelConstants
@@ -100,20 +100,26 @@ def build_sm(v_ego, d_rel, v_lead, path_x, desired_a, brake_prob=0.0, should_sto
 
 
 class TestVFStopLeadAdjust:
-  def test_vf8_vf9_match_vf67_gap(self):
-    """4 m parked ego on a moto at a red light, so VF8/VF9 sit where VF6/VF7 sit."""
-    for fp in ("VINFAST_VF8", "VINFAST_VF8_ECO", "VINFAST_VF9"):
-      assert vf_stop_lead_gap_m(log.LongitudinalPersonality.aggressive, fp) == 6.0
-      assert vf_stop_lead_gap_m(log.LongitudinalPersonality.standard, fp) == 7.0
-      assert vf_stop_lead_gap_m(log.LongitudinalPersonality.relaxed, fp) == 8.0
-    assert VF_STOP_LEAD_GAP_M[int(log.LongitudinalPersonality.standard)] == 7.0
+  # Moved 11 Nov: 6/7/8 m on every VinFast became 5.5/6.5/7.5 m (5.5 = the VF8/VF9 creep gap).
+  @pytest.mark.parametrize("fp", ["VINFAST_VF6", "VINFAST_VF7", "VINFAST_VF7_PLUS", "VINFAST_VF8_PLUS",
+                                  "VINFAST_VF8", "VINFAST_VF8_ECO", "VINFAST_VF9"])
+  def test_gaps_by_personality(self, fp):
+    assert vf_stop_lead_gap_m(log.LongitudinalPersonality.aggressive, fp) == 5.5
+    assert vf_stop_lead_gap_m(log.LongitudinalPersonality.standard, fp) == 6.5
+    assert vf_stop_lead_gap_m(log.LongitudinalPersonality.relaxed, fp) == 7.5
 
-  def test_vf6_vf7_sit_farther_than_stock_six(self):
-    for fp in ("VINFAST_VF6", "VINFAST_VF7"):
-      assert vf_stop_lead_gap_m(log.LongitudinalPersonality.aggressive, fp) == 6.0
-      assert vf_stop_lead_gap_m(log.LongitudinalPersonality.standard, fp) == 7.0
-      assert vf_stop_lead_gap_m(log.LongitudinalPersonality.relaxed, fp) == 8.0
-    assert VF67_STOP_LEAD_GAP_M[int(log.LongitudinalPersonality.relaxed)] == 8.0
+  def test_no_gap_under_five_and_a_half_metres(self):
+    """4 m sat on a moto at a red light; 5 m let a 90 km/h stop bottom out under 4 m."""
+    assert min(VF_STOP_LEAD_GAP_M.values()) >= 5.5
+
+  @pytest.mark.parametrize("name,gap", [("aggressive", 5.5), ("standard", 6.5), ("relaxed", 7.5)])
+  def test_the_personality_from_a_capnp_message_reaches_the_table(self, name, gap):
+    # selfdriveState.personality is a capnp enum on the car; int() raises on it
+    msg = messaging.new_message('selfdriveState')
+    msg.selfdriveState.personality = name
+    with log.Event.from_bytes(msg.to_bytes()) as reader:
+      assert vf_stop_lead_gap_m(reader.selfdriveState.personality, "VINFAST_VF9") == gap
+    assert vf_stop_lead_gap_m(msg.selfdriveState.personality, "VINFAST_VF6") == gap
 
   def test_adjust_is_the_room_beyond_stop_distance(self):
     """The MPC settles at STOP_DISTANCE + adjust, so adjust is gap - STOP_DISTANCE.
@@ -127,11 +133,11 @@ class TestVFStopLeadAdjust:
         gap = vf_stop_lead_gap_m(personality, fp)
         assert vf_stop_lead_adjust_m(personality, fp) == pytest.approx(gap - STOP_DISTANCE)
         assert STOP_DISTANCE + vf_stop_lead_adjust_m(personality, fp) == pytest.approx(gap)
-    assert vf_stop_lead_adjust_m(log.LongitudinalPersonality.aggressive, "VINFAST_VF8") == pytest.approx(0.0)
-    assert vf_stop_lead_adjust_m(log.LongitudinalPersonality.relaxed, "VINFAST_VF8") == pytest.approx(2.0)
+    assert vf_stop_lead_adjust_m(log.LongitudinalPersonality.aggressive, "VINFAST_VF6") == pytest.approx(-0.5)
+    assert vf_stop_lead_adjust_m(log.LongitudinalPersonality.relaxed, "VINFAST_VF9") == pytest.approx(1.5)
 
   def test_unknown_personality_uses_standard(self):
-    assert vf_stop_lead_adjust_m(99) == pytest.approx(1.0)
+    assert vf_stop_lead_adjust_m(99) == pytest.approx(0.5)
 
 
 class TestVFMildDecelScale:
@@ -427,3 +433,31 @@ class TestVFRedLightStop:
   def test_commits_during_the_approach(self, sim):
     """The old gates left this at zero, so the approach only ever got the softening."""
     assert sim.committed_frames > int(2.0 / DT_MDL)
+
+
+def _rest_gap(fp, personality, v_kph=30.0, d0=60.0, dt=0.05):
+  """Closed loop with the real planner onto a stopped radar lead; returns where ego rests."""
+  from openpilot.common.constants import CV
+  from openpilot.selfdrive.controls.tests.test_experimental_long import _planner
+  v = v_kph * CV.KPH_TO_MS
+  planner = _planner(fp, init_v=v)
+  a = x = 0.0
+  for k in range(int(40 / dt)):
+    sm = build_sm(v_ego=v, d_rel=d0 - x, v_lead=0.0, path_x=150.0, desired_a=0.2, lead_status=True, e2e=True,
+                  v_cruise=60 * CV.KPH_TO_MS, personality=personality)
+    sm['radarState'].leadOne.radar = True
+    sm['radarState'].leadTwo.status = False
+    planner.update(sm)
+    a += (float(planner.output_a_target) - a) * min(1.0, dt / 0.4)
+    v = max(0.0, v + a * dt)
+    x += v * dt
+    if v < 0.02 and k * dt > 5:
+      break
+  return d0 - x
+
+
+@pytest.mark.parametrize("fp", ["VINFAST_VF6", "VINFAST_VF9"])
+def test_planner_rests_by_personality(fp):
+  # Before the capnp enum fix every personality rested at the standard gap.
+  aggressive, standard, relaxed = (_rest_gap(fp, p) for p in (0, 1, 2))
+  assert aggressive < standard - 0.2 < relaxed - 0.4
