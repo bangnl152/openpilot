@@ -36,6 +36,8 @@ SIMULATION = "SIMULATION" in os.environ
 TESTING_CLOSET = "TESTING_CLOSET" in os.environ
 
 LONGITUDINAL_PERSONALITY_MAP = {v: k for k, v in log.LongitudinalPersonality.schema.enumerants.items()}
+# Same speed MADS uses before a gear change becomes a pause instead of a fault.
+_PARKED_WRONG_GEAR_SPEED = 2.5
 
 ThermalStatus = log.DeviceState.ThermalStatus
 State = log.SelfdriveState.OpenpilotState
@@ -43,6 +45,22 @@ PandaType = log.PandaState.PandaType
 LaneChangeState = log.LaneChangeState
 LaneChangeDirection = log.LaneChangeDirection
 EventName = log.OnroadEvent.EventName
+
+
+def events_to_log(events, brand: str, enabled: bool, mads_enabled: bool, v_ego: float):
+  """Keep wrongGear for the state machine, but do not log it while a VinFast EV sits parked and off.
+
+  VinFast cars often stay Ready in P for a long time with the device on. That is
+  normal EV behavior, not a fault. The event still blocks engage. It is logged
+  again once the car is moving, or while either system is on and a gear change
+  has to drop out.
+  """
+  logged = events.to_msg()
+  if brand != "vinfast" or enabled or mads_enabled or v_ego >= _PARKED_WRONG_GEAR_SPEED:
+    return logged
+  return [event for event in logged if event.name != EventName.wrongGear]
+
+
 ButtonType = car.CarState.ButtonEvent.Type
 SafetyModel = car.CarParams.SafetyModel
 AlertLevel = log.DriverMonitoringState.AlertLevel
@@ -619,9 +637,10 @@ class SelfdriveD(CruiseHelper):
 
     # onroadEvents - logged every second or on change
     if (self.sm.frame % int(1. / DT_CTRL) == 0) or (self.events.names != self.events_prev):
-      ce_send = messaging.new_message('onroadEvents', len(self.events))
+      logged_events = events_to_log(self.events, self.CP.brand, self.enabled, self.mads.enabled, CS.vEgo)
+      ce_send = messaging.new_message('onroadEvents', len(logged_events))
       ce_send.valid = True
-      ce_send.onroadEvents = self.events.to_msg()
+      ce_send.onroadEvents = logged_events
       self.pm.send('onroadEvents', ce_send)
     self.events_prev = self.events.names.copy()
 
