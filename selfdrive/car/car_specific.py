@@ -96,7 +96,7 @@ class CarSpecificEvents:
       if self.CP.openpilotLongitudinalControl:
         if CS.cruiseState.enabled and not CS_prev.cruiseState.enabled and not CS.blockPcmEnable:
           events.add(EventName.pcmEnable)
-        elif not CS.cruiseState.enabled and CS_prev.cruiseState.enabled:
+        elif not CS.cruiseState.enabled and CS_prev.cruiseState.enabled and not CS.accFaulted:
           events.add(EventName.pcmDisable)
 
     return events

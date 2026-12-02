@@ -289,7 +289,17 @@ class ModularAssistiveDrivingSystem:
     self.update_events(CS)
 
     if not self.CP.passive and self.selfdrive.initialized:
-      self.enabled, self.active = self.state_machine.update()
+      # VinFast: SCAM ACC fault (mode 7) blocks longitudinal, while EPS and MADS
+      # steering stay healthy. Hide accFaulted from MADS state machine only so
+      # longitudinal alerts and onroadEvents still report the fault.
+      acc_fault_count = self.events.events.count(EventName.accFaulted) if self.CP.brand == "vinfast" else 0
+      for _ in range(acc_fault_count):
+        self.events.events.remove(EventName.accFaulted)
+      try:
+        self.enabled, self.active = self.state_machine.update()
+      finally:
+        for _ in range(acc_fault_count):
+          self.events.add(EventName.accFaulted)
 
     # Copy of previous SelfdriveD states for MADS events handling
     self.selfdrive.enabled_prev = self.selfdrive.enabled

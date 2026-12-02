@@ -13,12 +13,16 @@ ENABLE = "enable"
 DISABLE = "disable"
 
 
-def cruise_available(acc_main_mode, acc_mode) -> bool:
+def acc_faulted(acc_mode) -> bool:
+  """SCAM ADAS_ACC_Mode == 7 is ACC fault."""
+  return int(acc_mode or 0) == 7
+
+
+def cruise_available(acc_main_mode, acc_mode=None) -> bool:
   """ACC main on. Standby/active alone must not keep available stuck true
-  (00000342: mode 2/3/4 with main=1, cancel never dropped available)."""
-  mode = int(acc_mode or 0)
-  if mode == 7:
-    return False
+  (00000342: mode 2/3/4 with main=1, cancel never dropped available).
+  SCAM fault (mode 7) sets accFaulted for longitudinal instead of dropping
+  cruiseState.available so MADS lateral stays usable when ACC main is on."""
   return int(acc_main_mode or 0) == 1
 
 
