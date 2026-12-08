@@ -68,9 +68,10 @@ prev_offroad_states: dict[str, tuple[bool, str | None]] = {}
 
 
 def set_offroad_alert_if_changed(offroad_alert: str, show_alert: bool, extra_text: str | None=None):
-  if prev_offroad_states.get(offroad_alert, None) == (show_alert, extra_text):
+  state = (show_alert, extra_text if show_alert else None)
+  if prev_offroad_states.get(offroad_alert, None) == state:
     return
-  prev_offroad_states[offroad_alert] = (show_alert, extra_text)
+  prev_offroad_states[offroad_alert] = state
   set_offroad_alert(offroad_alert, show_alert, extra_text)
 
 def touch_thread(end_event):
@@ -223,6 +224,9 @@ def hardware_thread(end_event, hw_queue) -> None:
   fan_controller = FanController(int(1./DT_HW))
   chestnut_status = ChestnutStatus()
   branch = get_short_branch()
+  build_metadata = get_build_metadata()
+  sufficient_voltage_prev: bool | None = None
+  network_metered_prev: bool | None = None
 
   while not end_event.is_set():
     sm.update(PANDA_STATES_TIMEOUT)
@@ -355,7 +359,6 @@ def hardware_thread(end_event, hw_queue) -> None:
     # only allow going onroad when:
     # - TIZI, or
     # - TICI and channel_type is "tici"
-    build_metadata = get_build_metadata()
     is_unsupported_combo = TICI and HARDWARE.get_device_type() == "tici" and build_metadata.channel_type != "tici"
     startup_conditions["not_tici"] = not is_unsupported_combo
     onroad_conditions["not_tici"] = not is_unsupported_combo
@@ -421,7 +424,10 @@ def hardware_thread(end_event, hw_queue) -> None:
 
     # GitHub runner auto off: 9V is used as the threshold because most desktop runners
     # will rarely exceed 5V so 9V is set as our buffer between desk use and car use.
-    params.put_bool("GithubRunnerSufficientVoltage", ((voltage or 0) and voltage > 9000))
+    sufficient_voltage = bool((voltage or 0) and voltage > 9000)
+    if sufficient_voltage != sufficient_voltage_prev:
+      params.put_bool("GithubRunnerSufficientVoltage", sufficient_voltage)
+      sufficient_voltage_prev = sufficient_voltage
 
     power_monitor.calculate(voltage, onroad_conditions["ignition"])
     msg.deviceState.offroadPowerUsageUwh = power_monitor.get_power_used()
@@ -491,7 +497,9 @@ def hardware_thread(end_event, hw_queue) -> None:
         except Exception:
           cloudlog.exception("failed to save offroad status")
 
-    params.put_bool("NetworkMetered", msg.deviceState.networkMetered)
+    if msg.deviceState.networkMetered != network_metered_prev:
+      params.put_bool("NetworkMetered", msg.deviceState.networkMetered)
+      network_metered_prev = msg.deviceState.networkMetered
 
     now_ts = time.monotonic()
     if off_ts:

@@ -127,9 +127,12 @@ def main_thread():
   except PermissionError:
     cloudlog.exception(f"mapd: failed to make {Paths.mapd_root()}")
 
+  prev_show_alert: bool | None = None
   while True:
-    show_alert = get_files_for_cleanup() and params.get_bool("OsmLocal")
-    set_offroad_alert("Offroad_OSMUpdateRequired", show_alert, "This alert will be cleared when new maps are downloaded.")
+    show_alert = bool(params.get_bool("OsmLocal") and get_files_for_cleanup())
+    if show_alert != prev_show_alert:
+      set_offroad_alert("Offroad_OSMUpdateRequired", show_alert, "This alert will be cleared when new maps are downloaded.")
+      prev_show_alert = show_alert
 
     update_osm_db()
     live_map_sp.tick()

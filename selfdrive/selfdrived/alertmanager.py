@@ -20,7 +20,9 @@ def set_offroad_alert(alert: str, show_alert: bool, extra_text: str | None = Non
     a['extra'] = extra_text or ''
     Params().put(alert, a, block=True)
   else:
-    Params().remove(alert)
+    p = Params()
+    if os.path.exists(p.get_param_path(alert)):
+      p.remove(alert)
 
 
 @dataclass
