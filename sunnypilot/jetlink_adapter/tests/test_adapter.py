@@ -1,487 +1,226 @@
 """
-Copyright (c) 2026-, Zeph Leggett.
-
-This file is part of zoompilot and is licensed under the MIT License.
-See the LICENSE.md file in the root directory for more details.
-
-The adapter against the real openpilot: jetlink tests its side against a fake
-and installs no openpilot, so whatever jetlink relies on of this fork is
-pinned here, where a sync that moves it fails.
+The adapter for jetlink API 4 on qmpilot: the checks jetlink holds a fork to
+(jetlink.openpilot.testing), and what qmpilot's adapter does differently from
+jetlink's Stock. None of them needs a comma, a built params library or cereal.
 """
-import json
+import importlib
 import os
-import subprocess
+import pickle
+import re
 import sys
 import tempfile
 from pathlib import Path
-from unittest import mock
+from types import ModuleType, SimpleNamespace
+from unittest import mock  # noqa: TID251  (mock.patch only)
 
-import jetlink.openpilot as jl
-from jetlink.openpilot.interface import Openpilot, OwnerConfig, conformance, load_adapter
-from jetlink.openpilot.settings import FileParams, Settings
+import pytest
 
-from openpilot.cereal import messaging
+from jetlink.openpilot import testing
+from jetlink.openpilot.hooks import Hooks, Off
+
 from openpilot.common.basedir import BASEDIR
-from openpilot.common.params import Params, ParamKeyType
-from openpilot.common.test import OpenpilotTestCase
 from openpilot.sunnypilot import jetlink_adapter
-from openpilot.sunnypilot.jetlink_adapter import KEYS, Adapter
 
-ROOT = Path(__file__).resolve().parents[4]
-# what the resident owner must never import: swaglog pulls numpy, capnp and
-# zmq in to publish a log line and costs 28 MB, and params imports swaglog.
-# Measured on the comma: the owner is 10 MB, the daemon that imported the
-# world was 47.5 MB
-HEAVY = ('numpy', 'capnp', 'zmq', 'cereal', 'msgq', 'tinygrad', 'openpilot.cereal', 'openpilot.common.params',
-         'openpilot.common.swaglog')
+MODELD = Path(BASEDIR) / 'sunnypilot/modeld_v2/modeld.py'
+HOOKS = ('should_run', 'status', 'reason', 'prepare', 'handed_over', 'state', 'shutdown_step', 'runtime',
+         'swap_events')
 
 
-def run_fresh(code: str) -> subprocess.CompletedProcess:
-  # this runner's own path, so jetlink is found wherever it is checked out
-  env = {**os.environ, 'PYTHONPATH': os.pathsep.join([str(ROOT), *sys.path])}
-  return subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, env=env, cwd=str(ROOT), timeout=120)
+class ParamsDir:
+  """Every test under a params store of its own: link_on() reads the setting."""
+
+  @pytest.fixture(autouse=True)
+  def params_dir(self, tmp_path):
+    with mock.patch.dict(os.environ, {'PARAMS_ROOT': str(tmp_path), 'OPENPILOT_PREFIX': 'jl4test'}):
+      self.store = tmp_path / 'jl4test'
+      self.store.mkdir()
+      jetlink_adapter.hooks.cache_clear()
+      yield
+    jetlink_adapter.hooks.cache_clear()
+
+  def link(self, value: int) -> None:
+    (self.store / jetlink_adapter.KEYS.link).write_text(str(value))
 
 
-def heavy(modules) -> list[str]:
-  return sorted(m for m in modules if any(m == h or m.startswith(h + '.') for h in HEAVY))
+class TestJetlinkChecks(ParamsDir):
+  def test_the_adapter(self):
+    heavy = ('openpilot.common.params', 'openpilot.common.swaglog', 'cereal')
+    assert testing.check_adapter(jetlink_adapter, heavy=heavy) == []
+
+  def test_the_modeld_seam(self):
+    assert testing.check_seam(MODELD) == []
+
+  def test_the_fallback(self):
+    fallback = jetlink_adapter._NoJetlink('jetlink is missing')
+    assert testing.check_fallback(fallback, HOOKS, link_on=jetlink_adapter.link_on) == []
 
 
-class TestTheInterface(OpenpilotTestCase):
-  def test_the_adapter_implements_it(self):
-    self.assertEqual(conformance(Adapter(), Openpilot), [])
+class TestModeld:
+  """The hook lines in modeld_v2, as porting.md has them."""
 
-  def test_the_api_and_the_setting_are_jetlinks(self):
-    self.assertEqual(jetlink_adapter.API, jl.API)
-    self.assertEqual(jetlink_adapter.MODES, jl.MODES)
+  src = MODELD.read_text()
 
-  def test_the_states_are_the_ones_modeld_publishes(self):
-    from openpilot.cereal import custom
-    names = set(custom.ModelDataV2SP.AcceleratorState.schema.enumerants)
-    self.assertLessEqual(set(jl.STATES), names)
+  def test_prepare_before_going_realtime(self):
+    assert self.src.index('jetlink_adapter.prepare(CHESTNUT)') < self.src.index('config_realtime_process(7, 54)')
 
-  def test_it_is_an_adapter_module(self):
-    self.assertIsInstance(load_adapter(jetlink_adapter.__name__), Adapter)
+  def test_attach_with_the_model_and_the_small_model(self):
+    assert 'model = jetlink_adapter.attach(model, small_model, vipc_client_main.width, vipc_client_main.height)' in self.src
+
+  def test_a_hand_over_restarts_the_drop_warmup(self):
+    run = self.src.index('model_output = model.run(')
+    assert 'if jetlink_adapter.handed_over(model):\n        # a swap' in self.src[run:run + 300]
+
+  def test_what_the_big_model_reads_is_written_before_run(self):
+    run = self.src.index('model_output = model.run(')
+    for line in ('model.v_ego = v_ego', "model.steer_deg = sm['carState'].steeringAngleDeg",
+                 'model.frame_drop_ratio = frame_drop_ratio'):
+      assert self.src.index(line) < run, line
+
+  def test_in_control_is_the_adapters(self):
+    # the joining model asks the adapter before every frame (Stock.in_control)
+    assert 'jetlink_adapter.in_control' not in self.src
+
+
+class TestAdapter(ParamsDir):
+  def adapter(self):
+    return jetlink_adapter.adapter()
+
+  def test_keys_are_declared(self):
+    declared = set(re.findall(r'\{"(\w+)",', (Path(BASEDIR) / 'common/params_keys.h').read_text()))
+    keys = self.adapter().keys
+    for name in ('link', 'offroad', 'progress', 'spec', 'pointers', 'big_model', 'catalog', 'charge_phone'):
+      assert getattr(keys, name) in declared, name
+
+  def test_params_dir_follows_the_prefix(self):
+    assert self.adapter().params_dir() == self.store
+
+  def test_warp_path_is_the_builds(self):
+    path = self.adapter().warp_path(1344, 760, 512, 256)
+    assert path == jetlink_adapter.WARP_DIR / 'jetlink_warp_1344x760_512x256_tinygrad.pkl'
+    assert path == jetlink_adapter.warp_path(1344, 760, 512, 256)
+
+  def test_owner_config_names_this_module(self):
     config = jetlink_adapter.owner_config()
-    self.assertIsInstance(config, OwnerConfig)
-    self.assertEqual(config.adapter, jetlink_adapter.__name__)
-    self.assertEqual((config.cwd, dict(config.env)), (Path(BASEDIR), {'PYTHONPATH': BASEDIR}))
-    self.assertEqual(config.keys, Adapter().keys)
-    self.assertEqual(config.log_file, Path('/data/log/jetlink-owner.log'))
+    assert config.adapter == jetlink_adapter.__name__
+    assert config.keys.progress == 'AcceleratorProgress'
+    assert config.params_dir == self.store
+
+  def test_model_constants_are_modeld_v2s(self):
+    constants = ModuleType('openpilot.sunnypilot.modeld_v2.constants')
+    constants.ModelConstants = object()
+    with mock.patch.dict(sys.modules, {constants.__name__: constants}):
+      assert self.adapter().model_constants() is constants.ModelConstants
 
 
-class TestParams(OpenpilotTestCase):
-  def test_the_directory_is_params(self):
-    # OpenpilotTestCase runs each test under a prefix of its own
-    self.assertEqual(jetlink_adapter._params_dir(), Path(Params().get_param_path()))
-    self.assertEqual(Adapter().params_dir(), jetlink_adapter.owner_config().params_dir)
-
-  def test_the_directory_follows_params_root_and_the_prefix(self):
-    with tempfile.TemporaryDirectory() as root:
-      for prefix in ('d', 'bench'):
-        with mock.patch.dict(os.environ, {'PARAMS_ROOT': root, 'OPENPILOT_PREFIX': prefix}):
-          self.assertEqual(jetlink_adapter._params_dir(), Path(Params().get_param_path()))
-          self.assertEqual(jetlink_adapter._params_dir(), Path(root) / prefix)
-
-  def test_the_owner_reads_what_params_wrote(self):
-    # jetlink reads the two hot settings as files, by params.cc's format
-    params = Params()
-    settings = Settings(FileParams(jetlink_adapter.owner_config().params_dir), Adapter().keys)
-    for i, mode in enumerate(jetlink_adapter.MODES):
-      params.put(KEYS.link, i, block=True)
-      self.assertEqual(settings.mode(), mode)
-    for parked in (True, False):
-      params.put_bool(KEYS.offroad, parked, block=True)
-      self.assertEqual(settings.offroad(), parked)
-    for charge in (True, False):
-      params.put_bool(KEYS.charge_phone, charge, block=True)
-      self.assertEqual(settings.charge_phone(), charge)
-    before = settings.marks()[KEYS.big_model]
-    params.put(KEYS.big_model, {'ref': 'a' * 40, 'displayName': 'x'}, block=True)
-    self.assertNotEqual(settings.marks()[KEYS.big_model], before)
-
-  def test_every_key_is_declared_with_its_type(self):
-    types = {'link': ParamKeyType.INT, 'offroad': ParamKeyType.BOOL, 'charge_phone': ParamKeyType.BOOL}
-    params = Params()
-    for field, key in KEYS._asdict().items():
-      self.assertEqual(params.get_type(key), types.get(field, ParamKeyType.JSON), key)
-
-  def test_the_model_managers_keys(self):
-    from openpilot.sunnypilot.models.fetcher import ModelFetcher
-    from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, REQUIRED_JSON_VERSION
-    self.assertEqual(KEYS.big_model, ACTIVE_BUNDLE_KEYS['chestnut'])
-    self.assertEqual(KEYS.catalog, f"ModelManager_ModelsCache{ModelFetcher.MODEL_SOURCES['chestnut'][1]}")
-    self.assertEqual(Adapter().catalog_selector, REQUIRED_JSON_VERSION)
-
-  def test_values_round_trip_through_params(self):
-    op = Adapter()
-    op.put(KEYS.progress, {'stage': 'build', 'frac': 0.5, 'msg': ''}, block=True)
-    self.assertEqual(Params().get(KEYS.progress), {'stage': 'build', 'frac': 0.5, 'msg': ''})
-    self.assertEqual(op.get(KEYS.progress), {'stage': 'build', 'frac': 0.5, 'msg': ''})
-    op.remove(KEYS.progress)
-    self.assertIsNone(op.get(KEYS.progress))
-    # a key this build does not declare reads as unset, as jetlink's readers expect
-    self.assertIsNone(op.get('NotAParamAnyBuildHas'))
-
-  def test_downloads_sit_under_the_model_managers_root(self):
-    from openpilot.common.hardware.hw import Paths
-    self.assertEqual(Adapter().model_root(), Path(Paths.model_root()))
+def messages(enabled=False, mads=False):
+  return {'carState': SimpleNamespace(), 'carControl': SimpleNamespace(enabled=enabled),
+          'carControlSP': SimpleNamespace(mads=SimpleNamespace(enabled=mads))}
 
 
-class TestTheDevice(OpenpilotTestCase):
-  def test_the_chestnut_ids_are_the_hardware_modules(self):
-    from openpilot.common.hardware.usb import CHESTNUT_ROM_USB_IDS, CHESTNUT_USB_IDS
-    self.assertEqual(jetlink_adapter.CHESTNUT_IDS, frozenset(CHESTNUT_USB_IDS + CHESTNUT_ROM_USB_IDS))
+class TestInControl(ParamsDir):
+  def in_control(self, sm):
+    fake = ModuleType('cereal.messaging')
+    fake.SubMaster = lambda services: sm
+    cereal = importlib.import_module('cereal')
+    with mock.patch.dict(sys.modules, {'cereal.messaging': fake}), mock.patch.object(cereal, 'messaging', fake, create=True):
+      return jetlink_adapter.adapter().in_control()
 
-  def test_a_chestnut_is_modelds_answer(self):
-    for fitted in (True, False):
-      with mock.patch('openpilot.selfdrive.modeld.helpers.chestnut_present', return_value=fitted):
-        self.assertEqual(Adapter().chestnut_present(), fitted)
+  def test_openpilot_engaged(self):
+    assert self.in_control(testing.FakeSubMaster(**messages(enabled=True)))
 
-  def test_the_camera_is_the_one_modelds_build_picks(self):
-    from openpilot.common.hardware import HARDWARE
-    from openpilot.common.transformations.camera import _ar_ox_fisheye, _os_fisheye
-    from openpilot.common.transformations.model import MEDMODEL_INPUT_SIZE
-    for device, camera in (('tici', _ar_ox_fisheye), ('tizi', _ar_ox_fisheye), ('mici', _os_fisheye)):
-      with mock.patch.object(HARDWARE, 'get_device_type', return_value=device):
-        self.assertEqual(Adapter().camera(), (camera.width, camera.height, *MEDMODEL_INPUT_SIZE))
+  def test_mads_engaged(self):
+    assert self.in_control(testing.FakeSubMaster(**messages(mads=True)))
 
-  def test_the_warp_is_where_the_build_puts_it(self):
-    # the SConscript's targets are jetlink_adapter.warp_path (test_warp_build)
-    geometry = (1928, 1208, 512, 256)
-    self.assertEqual(Adapter().warp_path(*geometry), jetlink_adapter.warp_path(*geometry))
-    self.assertEqual(jetlink_adapter.warp_path(*geometry).parent, Path(jetlink_adapter.__file__).parent / 'models')
+  def test_nothing_engaged(self):
+    assert not self.in_control(testing.FakeSubMaster(**messages()))
+
+  def test_a_dead_card_counts_as_in_control(self):
+    sm = testing.FakeSubMaster(**messages())
+    sm.alive['carState'] = False
+    assert self.in_control(sm)
+
+  def test_never_waits(self):
+    sm = testing.FakeSubMaster(**messages())
+    self.in_control(sm)
+    assert sm.timeouts == [0]
 
 
-class TestModeld(OpenpilotTestCase):
-  def test_the_model_face_is_modelds(self):
-    from openpilot.selfdrive.modeld import modeld
-    from openpilot.selfdrive.modeld.constants import ModelConstants
-    from openpilot.selfdrive.modeld.parse_model_outputs import Parser
-    from openpilot.sunnypilot.modeld_v2.constants import ModelConstants as V2ModelConstants
+class TestHooks(ParamsDir):
+  def test_hooks_are_jetlinks(self):
+    assert isinstance(jetlink_adapter.hooks(), Hooks)
+
+  def test_no_checkout_is_the_link_off(self):
+    self.link(2)
+    with mock.patch.dict(sys.modules, {'jetlink': None}):
+      hooks = jetlink_adapter.hooks()
+    assert isinstance(hooks, jetlink_adapter._NoJetlink)
+    assert hooks.reason() is None
+    assert not jetlink_adapter.prepare(False)
+
+  def test_another_api_tells_whoever_turned_the_link_on(self):
+    with mock.patch.object(jetlink_adapter, 'API', 2):
+      hooks = jetlink_adapter.hooks()
+    assert isinstance(hooks, Off)
+    assert jetlink_adapter.reason() is None
+    self.link(2)
+    assert 'API' in jetlink_adapter.reason()
+
+  def test_link_off_never_prepares(self):
+    self.link(0)
+    assert not jetlink_adapter.prepare(False)
+    model, small = object(), object()
+    assert jetlink_adapter.attach(model, small, 1344, 760) is model
+
+  def test_a_chestnut_never_prepares(self):
+    self.link(2)
+    assert not jetlink_adapter.prepare(True)
+
+  def test_link_on_reads_the_file(self):
+    assert not jetlink_adapter.link_on()
+    self.link(3)
+    assert jetlink_adapter.link_on()
+
+
+class TestSConscript:
+  def test_builds_what_the_adapter_loads(self):
+    src = (Path(BASEDIR) / 'sunnypilot/jetlink_adapter/SConscript').read_text()
+    assert 'jetlink_adapter.warp_path(cam_w, cam_h, model_w, model_h)' in src
+    assert 'compile_warp.py' in src
+
+
+@pytest.mark.skipif(not os.environ.get('JETLINK_WARP_TEST'), reason="compiles a warp: set JETLINK_WARP_TEST=1 (tinygrad on the path)")
+class TestCompiledWarp:
+  """The warp compile_warp.py builds is one jetlink loads, and makes what
+  qmpilot's own frame_prepare makes for the same frames."""
+
+  def test_jetlink_runs_it_as_qmpilot_warps(self):
+    import numpy as np
+    from jetlink.openpilot.warp import Warp, Warps
+    from tinygrad.tensor import Tensor
+
+    from openpilot.selfdrive.modeld.compile_modeld import NV12Frame, make_frame_prepare
+    from openpilot.sunnypilot.jetlink_adapter import compile_warp
     from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
-    face = Adapter().model_face()
-    self.assertIsInstance(face.parser(), Parser)
-    self.assertEqual(face.frame_size(1928, 1208), get_nv12_info(1928, 1208)[3])
-    self.assertEqual(face.desire_len, ModelConstants.DESIRE_LEN)
-    self.assertIs(face.constants, V2ModelConstants)
-    self.assertEqual((face.lat_smooth_seconds, face.long_smooth_seconds), (modeld.LAT_SMOOTH_SECONDS, modeld.LONG_SMOOTH_SECONDS))
-    self.assertIs(face.get_action_from_model, modeld.get_action_from_model)
+    cw, ch, mw, mh = 1344, 760, 512, 256
+    with tempfile.TemporaryDirectory() as tmp:
+      pkl = Path(tmp) / 'warp.pkl'
+      compile_warp.compile_warp(cw, ch, mw, mh, str(pkl))
+      op = SimpleNamespace(camera=lambda: (cw, ch, mw, mh), warp_path=lambda *a: pkl)
+      warps = Warps(op)
+      assert warps.built()
+      with open(pkl, 'rb') as f:
+        assert pickle.load(f)['input_specs']['M_inv'][0] == (2, 3, 3)
+      buffer = get_nv12_info(cw, ch)[3]
+      warp = Warp(warps.load(cw, ch, mw, mh), buffer)
+    rng = np.random.default_rng(0)
+    frames = [rng.integers(0, 256, buffer, dtype=np.uint8) for _ in range(2)]
+    tfms = [np.array([[1.2, 0.01, 100], [0.02, 1.1, 50], [0, 0, 1]], np.float32),
+            np.array([[0.9, 0, 200], [0, 0.95, 150], [0, 0, 1]], np.float32)]
+    warp.start(frames[0].ctypes.data, frames[1].ctypes.data, *tfms)
+    warp.wait()
+    out = np.frombuffer(warp.output, dtype=np.uint8).reshape(2, 6, mh // 2, mw // 2)
+    prepare = make_frame_prepare(NV12Frame(cw, ch, *get_nv12_info(cw, ch)), mw, mh)
+    size = compile_warp.frame_bytes(cw, ch)
+    for i in range(2):
+      np.testing.assert_array_equal(out[i], prepare(Tensor(frames[i][:size]), Tensor(tfms[i])).numpy())
 
-  def test_in_control_shuts_the_swap_window_on_anything_in_control_or_unknown(self):
-    sm = messaging.SubMaster(list(jetlink_adapter.IN_CONTROL))
-
-    def healthy():
-      for service in sm.services:
-        sm.data[service] = getattr(messaging.new_message(service), service)
-        sm.alive[service] = sm.valid[service] = True
-
-    for failed in sm.services:
-      for check in (sm.alive, sm.valid):
-        healthy()
-        self.assertFalse(jetlink_adapter.in_control(sm))
-        check[failed] = False
-        self.assertTrue(jetlink_adapter.in_control(sm), failed)
-    healthy()
-    sm['carControl'].enabled = True
-    self.assertTrue(jetlink_adapter.in_control(sm))
-    sm['carControl'].enabled = False
-    # MADS engaged with its lateral paused (a stop, a blinker, the brake):
-    # nothing steers, but MADS does again on its own, so no swap
-    sm['carControlSP'].mads.enabled = True
-    self.assertTrue(jetlink_adapter.in_control(sm))
-    sm['carControlSP'].mads.enabled = False
-    self.assertFalse(jetlink_adapter.in_control(sm))
-    # a rule that fails on the frame thread holds the swap off, never modeld
-    self.assertIs(jetlink_adapter.in_control(None), True)
-
-  def test_telemetry_is_a_cloudlog_event(self):
-    op = Adapter()
-    with mock.patch.object(op.log, 'event') as event:
-      op.event('jetlinkTelemetry', dead=False, rtt_ms=3.0)
-    event.assert_called_once_with('jetlinkTelemetry', dead=False, rtt_ms=3.0)
-
-
-class TestTheBuild(OpenpilotTestCase):
-  def test_the_warp_graph_comes_before_tinygrad(self):
-    # compile_modeld patches tinygrad's firmware fetch as it loads, and the
-    # warp build makes the adapter before it asks for the graph
-    code = '''
-import json, sys
-from openpilot.sunnypilot import jetlink_adapter
-op = jetlink_adapter.adapter()
-built = 'tinygrad' in sys.modules
-seen = []
-class Order:
-  def find_spec(self, name, path=None, target=None):
-    seen.append(name)
-    return None
-sys.meta_path.insert(0, Order())
-graph, size = op.make_warp(1928, 1208, 512, 256)
-from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
-print(json.dumps({'built': built, 'seen': seen, 'callable': callable(graph), 'size': size == get_nv12_info(1928, 1208)[3]}))
-'''
-    out = run_fresh(code)
-    self.assertEqual(out.returncode, 0, out.stderr)
-    found = json.loads(out.stdout.strip().splitlines()[-1])
-    self.assertFalse(found['built'], "making the adapter imported tinygrad")
-    self.assertTrue(found['callable'] and found['size'])
-    seen = found['seen']
-    self.assertIn('openpilot.selfdrive.modeld.compile_modeld', seen)
-    first_tinygrad = next(i for i, name in enumerate(seen) if name.split('.')[0] == 'tinygrad')
-    self.assertLess(seen.index('openpilot.selfdrive.modeld.compile_modeld'), first_tinygrad)
-
-
-class TestTheOwner(OpenpilotTestCase):
-  def test_the_owners_path_stays_out_of_the_heavy_half(self):
-    code = '''
-import json, sys
-from openpilot.sunnypilot import jetlink_adapter
-import jetlink.openpilot.owner
-jetlink_adapter.owner_config()
-print(json.dumps(sorted(sys.modules)))
-'''
-    out = run_fresh(code)
-    self.assertEqual(out.returncode, 0, out.stderr)
-    self.assertEqual(heavy(json.loads(out.stdout)), [], 'everything the owner imports runs for the whole drive')
-
-  def test_manager_runs_the_owner_with_this_fork_s_config(self):
-    with mock.patch('jetlink.openpilot.owner.main') as run_owner:
-      jetlink_adapter.main()
-    run_owner.assert_called_once_with(jetlink_adapter.owner_config())
-
-  def test_manager_runs_it_while_the_link_is_on_and_no_chestnut_is_fitted(self):
-    from openpilot.system.manager.process_config import managed_processes
-    owner = managed_processes[jetlink_adapter.OWNER]
-    self.assertEqual(owner.module, jetlink_adapter.__name__)
-    params = Params()
-    with mock.patch.object(jetlink_adapter, '_bound', None), \
-         mock.patch('openpilot.selfdrive.modeld.helpers.chestnut_present', return_value=False):
-      for mode in jetlink_adapter.MODES:
-        params.put(KEYS.link, jetlink_adapter.MODES.index(mode), block=True)
-        for started in (False, True):
-          self.assertEqual(owner.should_run(started, params, None), mode != 'off', mode)
-    with mock.patch.object(jetlink_adapter, '_bound', None), \
-         mock.patch('openpilot.selfdrive.modeld.helpers.chestnut_present', return_value=True):
-      self.assertFalse(owner.should_run(False, params, None))
-
-  def test_the_owners_provisioning_run_starts_on_this_adapter(self):
-    # the argv jetlinkd starts, run for real: with the link off it reads the
-    # setting through this adapter and is done
-    from jetlink.openpilot.owner import worker
-    Params().put(KEYS.link, 0, block=True)
-    env = {**os.environ, 'PYTHONPATH': os.pathsep.join([str(ROOT), *sys.path])}
-    out = subprocess.run(worker(jetlink_adapter.owner_config()), capture_output=True, text=True, env=env, cwd=str(ROOT),
-                         timeout=120)
-    self.assertEqual(out.returncode, 0, out.stderr)
-
-
-class FakeProc:
-  """multiprocessing.Process as manager uses it, with no process behind it."""
-
-  def __init__(self, name=None, target=None, args=()):
-    self.name, self.args = name, args
-    self.exitcode = None
-    self.pid = 4242
-    self.started = 0
-
-  def start(self):
-    self.started += 1
-
-  def is_alive(self):
-    return self.exitcode is None
-
-  def join(self, timeout=None):
-    pass
-
-
-class TestManagerStartsADeadOwnerAgain(OpenpilotTestCase):
-  """jetlinkd holds the gadget for as long as the link is on, so manager starts
-  it again when it dies. A PythonProcess leaves one that exited alone for
-  good; jetlink's owner adopts what the dead one left and backs off a crash
-  loop itself, so manager only has to start it, once per loop."""
-
-  def loops(self, proc, *, should_run=True):
-    """manager's loop over this one process, with the Processes it makes, on
-    a clock of its own (self.clock, seconds) where the wrapper has one."""
-    from openpilot.system.manager import process
-    made = []
-    self.clock = 1000.0
-
-    def make(**kwargs):
-      made.append(FakeProc(**kwargs))
-      return made[-1]
-    patches = [mock.patch.object(process, 'Process', side_effect=make), mock.patch.object(proc, 'proc', None),
-               mock.patch.object(proc, 'shutting_down', False),
-               mock.patch.object(proc, 'should_run', lambda started, params, CP: should_run)]
-    if hasattr(proc, 'now'):
-      patches += [mock.patch.object(proc, 'now', lambda: self.clock), mock.patch.object(proc, 'started_at', 0.0),
-                  mock.patch.object(proc, 'backoff', 0.0), mock.patch.object(proc, 'next_start', 0.0)]
-    for patch in patches:
-      patch.start()
-      self.addCleanup(patch.stop)
-
-    def loop(seconds: float = 0.5):
-      process.ensure_running([proc], False, params=None, CP=None)
-      self.clock += seconds
-    return made, loop
-
-  def owner(self):
-    from openpilot.system.manager.process_config import managed_processes
-    return managed_processes[jetlink_adapter.OWNER]
-
-  def test_the_owner_is_started_again_once_a_loop_and_never_twice(self):
-    owner = self.owner()
-    made, loop = self.loops(owner)
-    loop()
-    self.assertEqual([p.started for p in made], [1])
-    self.assertEqual(made[0].args, (jetlink_adapter.__name__, jetlink_adapter.OWNER))
-    for _ in range(3):
-      loop(60.0)   # alive: never a second one beside it
-    self.assertEqual([p.started for p in made], [1])
-    made[0].exitcode = 1   # it died, having run a while
-    loop()
-    self.assertEqual([p.started for p in made], [1, 1], 'the dead owner was not started again, or twice')
-    self.assertIs(owner.proc, made[1])
-    loop(60.0)
-    self.assertEqual(len(made), 2)
-    made[1].exitcode = -9   # killed, this time
-    loop()
-    loop()
-    self.assertEqual([p.started for p in made], [1, 1, 1])
-
-  def test_one_that_dies_young_is_started_again_later_and_later(self):
-    # it never reached jetlink's own backoff: an import error, or a raise
-    # before the owner's loop. Twice a second, it would be a fork of manager
-    # and a sentry report twice a second for the whole drive
-    owner = self.owner()
-    made, loop = self.loops(owner)
-    for wait in (10.0, 20.0, 40.0):
-      loop()
-      made[-1].exitcode = 1
-      born = len(made)
-      loop(wait - 0.5)   # reaped; the next start waits
-      loop()
-      self.assertEqual(len(made), born, f'started again inside {wait:.0f} s')
-      loop()
-      self.assertEqual(len(made), born + 1, f'not started again after {wait:.0f} s')
-      self.clock -= 0.5
-    self.assertEqual(owner.backoff, 40.0)
-    # one that runs a while resets it
-    self.clock += 30.0
-    made[-1].exitcode = 1
-    loop()
-    self.assertEqual(owner.backoff, 0.0)
-    self.assertEqual(len(made), born + 2)
-
-  def test_the_wait_is_capped(self):
-    owner = self.owner()
-    made, loop = self.loops(owner)
-    loop()
-    for _ in range(8):
-      made[-1].exitcode = 1
-      loop(owner.BACKOFF_MAX)
-      loop()
-    self.assertEqual(owner.backoff, owner.BACKOFF_MAX)
-
-  def test_a_dead_owner_the_link_no_longer_wants_is_only_reaped(self):
-    owner = self.owner()
-    made, loop = self.loops(owner)
-    loop()
-    made[0].exitcode = 1
-    owner.should_run = lambda started, params, CP: False
-    loop()
-    self.assertIsNone(owner.proc)
-    self.assertEqual(len(made), 1)
-
-  def test_a_plain_python_process_stays_dead(self):
-    # why jetlinkd has the subclass: without it, a dead owner is the rest of
-    # the boot without a link
-    from openpilot.system.manager.process import PythonProcess
-    plain = PythonProcess('plain', 'plain.module', lambda started, params, CP: True)
-    made, loop = self.loops(plain)
-    loop()
-    made[0].exitcode = 1
-    for _ in range(3):
-      loop()
-    self.assertEqual(len(made), 1)
-
-
-class TestWithoutAUsableJetlink(OpenpilotTestCase):
-  def _hooks(self) -> dict:
-    catalog = {'bundles': []}
-    return {
-      'should_run': jetlink_adapter.should_run(False, None, None),
-      'status': jetlink_adapter.status(),
-      'reason': jetlink_adapter.reason(),
-      'prepare': jetlink_adapter.prepare(),
-      'attach': jetlink_adapter.attach(object(), 1, 1),
-      'request_shutdown': jetlink_adapter.request_shutdown('test'),
-      'shutdown_pending': jetlink_adapter.shutdown_pending(),
-      'should_extend_catalog': jetlink_adapter.should_extend_catalog(),
-      'extend_catalog': jetlink_adapter.extend_catalog(catalog) is catalog,
-      'model_state': jetlink_adapter.model_state('f' * 40),
-    }
-
-  NULL = {'should_run': False, 'status': None, 'reason': None, 'prepare': False, 'attach': None,
-          'request_shutdown': False, 'shutdown_pending': False,
-          'should_extend_catalog': False, 'extend_catalog': True, 'model_state': None}
-
-  def test_without_a_checkout_every_hook_is_the_link_off(self):
-    # an empty jetlink_repo: manager, the UI, hardwared and modeld must not care
-    code = '''
-import sys
-sys.modules['jetlink'] = None
-from openpilot.common.params import Params
-from openpilot.sunnypilot import jetlink_adapter as a
-Params().put("JetlinkLink", 1, block=True)
-c = {'bundles': []}
-assert not a.should_run(False, None, None)
-assert a.status() is None and a.reason() is None
-assert not a.prepare() and a.attach(object(), 1, 1) is None
-assert not a.request_shutdown('test') and not a.shutdown_pending()
-assert not a.should_extend_catalog() and a.extend_catalog(c) is c
-assert a.model_state('f' * 40) is None
-'''
-    # under this test's prefix, which the child inherits
-    out = run_fresh(code)
-    self.assertEqual(out.returncode, 0, out.stderr)
-
-  def test_another_api_turns_the_link_off_and_says_why(self):
-    params = Params()
-    for api, name, why in ((1, 'API', "jetlink package API 1, this build expects 2"),
-                           (None, 'openpilot', "jetlink package too old for this build")):
-      if name == 'API':
-        patch = mock.patch.object(jl, 'API', api)
-      else:
-        patch = mock.patch.dict(sys.modules, {'jetlink.openpilot': None})
-      with patch, mock.patch.object(jetlink_adapter, '_bound', None):
-        params.put(KEYS.link, 1, block=True)
-        # the setting is read as a file: nothing here builds a Params
-        with mock.patch('openpilot.common.params.Params', side_effect=AssertionError('a Params was built')):
-          self.assertEqual(self._hooks(), {**self.NULL, 'reason': why})
-        # nobody who left the link off is told
-        params.put(KEYS.link, 0, block=True)
-        self.assertIsNone(jetlink_adapter.reason())
-
-  def test_a_failing_jetlink_never_raises_into_its_caller(self):
-    class Broken:
-      def __getattr__(self, name):
-        def fail(*args, **kwargs):
-          raise RuntimeError(name)
-        return fail
-    with mock.patch.object(jetlink_adapter, '_bound', Broken()), mock.patch.object(jetlink_adapter, '_failed_hooks', {}):
-      self.assertEqual(self._hooks(), self.NULL)
-
-  def test_a_failure_is_logged_again_once_it_changes_or_has_cleared(self):
-    outcomes = iter([RuntimeError('a'), RuntimeError('a'), RuntimeError('b'), None, RuntimeError('b')])
-
-    class Flaky:
-      def status(self):
-        if (e := next(outcomes)) is not None:
-          raise e
-        return 'a snapshot'
-    with mock.patch.object(jetlink_adapter, '_bound', Flaky()), mock.patch.object(jetlink_adapter, '_failed_hooks', {}), \
-         mock.patch.object(jetlink_adapter, '_log_failure') as log:
-      answers = [jetlink_adapter.status() for _ in range(5)]
-    self.assertEqual(answers, [None, None, None, 'a snapshot', None])
-    self.assertEqual([str(c.args[1]) for c in log.call_args_list], ['a', 'b', 'b'])

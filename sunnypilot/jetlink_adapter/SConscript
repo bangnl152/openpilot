@@ -1,4 +1,5 @@
-# The comma-side warp JIT jetlink's large model runs, as a build product.
+# The comma-side warp jetlink's large model runs, as a build product: openpilot's
+# driving warp pickle, which qmpilot's modeld does not build (compile_warp.py).
 import glob
 import os
 
@@ -8,7 +9,7 @@ Import('env', 'arch')
 
 basedir = env.Dir("#").abspath
 jetlink_repo = env.Dir("#jetlink_repo").abspath
-capture = os.path.join(jetlink_repo, 'jetlink', 'openpilot', 'warp.py')
+capture = File("#sunnypilot/jetlink_adapter/compile_warp.py").abspath
 
 # qmpilot uses larch64 for AGNOS aarch64 (zoompilot uses comma_arm64)
 if arch in ('larch64', 'comma_arm64') and os.path.isfile(capture):
@@ -28,13 +29,12 @@ if arch in ('larch64', 'comma_arm64') and os.path.isfile(capture):
                     if 'pycache' not in x and os.path.isfile(os.path.join(basedir, x))]
   script_files = [
     File(capture),
-    File("#sunnypilot/jetlink_adapter/__init__.py"),
     File("#selfdrive/modeld/compile_modeld.py"),
     File("#system/camerad/cameras/nv12_info.py"),
   ]
 
   for cam_w, cam_h in camera_configs:
     pkl = str(jetlink_adapter.warp_path(cam_w, cam_h, model_w, model_h))
-    cmd = (f'-python3 -m jetlink.openpilot.warp --adapter {jetlink_adapter.__name__} '
-           f'--camera {cam_w}x{cam_h} --model {model_w}x{model_h} --output {pkl}')
+    # jetlink loads it as openpilot's driving warp; qmpilot's modeld has none of its own
+    cmd = (f'-python3 {capture} --camera {cam_w}x{cam_h} --model {model_w}x{model_h} --output {pkl}')
     lenv.Command(pkl, tinygrad_files + script_files, Action(cmd, "  [JETLINK WARP] $TARGET"))
