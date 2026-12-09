@@ -302,6 +302,15 @@ def test_wifi_tune_routes_a_phone_on_the_link_with_a_short_rto(tmp_path):
   assert ip_calls(tmp_path)[-1] == '-4 route replace 172.20.10.1/32 dev wlan0 rto_min 30ms quickack 1'
 
 
+def test_wifi_tune_keeps_the_window_between_frames(tmp_path):
+  key = tmp_path / 'sys' / 'net' / 'ipv4' / 'tcp_slow_start_after_idle'
+  key.parent.mkdir(parents=True, exist_ok=True)
+  key.write_text('1\n')
+  ip = fake_ip(tmp_path, '172.20.10.1 dev wlan0 src 172.20.10.4', shown='172.20.10.1 dev wlan0 scope link rto_min lock 30ms quickack 1')
+  assert run_script(tmp_path, 'wifi', 'tune', '172.20.10.1', ip=ip).returncode == 0
+  assert key.read_text().strip() == '0'
+
+
 def test_wifi_tune_is_once(tmp_path):
   ip = fake_ip(tmp_path, '172.20.10.1 dev wlan0 src 172.20.10.4', shown='172.20.10.1 dev wlan0 scope link rto_min lock 30ms quickack 1')
   assert run_script(tmp_path, 'wifi', 'tune', '172.20.10.1', ip=ip).returncode == 0

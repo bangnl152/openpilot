@@ -740,6 +740,12 @@ cmd_wifi() {
   [[ "$route" == *" via "* || "$route" == local* ]] && return 0
   dev=$(sed -n 's/.* dev \([^ ]*\).*/\1/p' <<<"$route")
   [[ -n "$dev" && "$dev" != lo ]] || return 0
+  # a frame is a burst of about 140 segments every 50 ms, and the 30-35 ms
+  # between bursts outlasts an RTO of rto_min: Linux would shrink the window
+  # back toward its first ten segments before every frame (RFC 2861). Global,
+  # and harmless to the comma's other connections; a reboot resets it
+  [[ "$(sysctl_read net.ipv4.tcp_slow_start_after_idle)" == 0 ]] ||
+    sysctl_write net.ipv4.tcp_slow_start_after_idle 0 || true
   "$IP" -4 route show "$host/32" dev "$dev" 2>/dev/null | grep -q "rto_min" && return 0
   if ! "$IP" -4 route replace "$host/32" dev "$dev" rto_min "$WIFI_RTO_MIN" quickack 1; then
     echo "jetlink: wifi tune: could not set the route to $host on $dev" >&2
