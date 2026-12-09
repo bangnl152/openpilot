@@ -34,6 +34,13 @@ CONNECT_DELAY = 0.5
 # long plus the small model's, inside modelV2's 0.5 s alive limit; at 0.5 s
 # here commIssue flashes on top of the fallback
 INFERENCE_TIMEOUT = 0.2
+# the same over a phone's Wi-Fi hotspot, where the large model holds its last
+# plan meanwhile: the phone goes quiet for 100-200 ms now and then, and at 0.2 s
+# each of those dropped the link and cost about 4 s on the small model (drives
+# f9 and fa: 11 in 34 min, all "no answer to 2 frames in 0.2s"). The hold rules
+# still hand back first where a stale plan matters: 5 held frames in a row
+# (250 ms) at 60 km/h and over, 12 (600 ms) below
+WIFI_INFERENCE_TIMEOUT = 0.35
 # between joins while neither end has the picked model and nothing else is built
 MODEL_WAIT = 60.0
 # one dial of the phone over Wi-Fi: a refused or unreachable one fails at once,
@@ -423,7 +430,7 @@ def open_link(parts, link: Link, should_stop=None):
     # that has never seen this model builds it, 102 to 294 s
     spec = ensure(parts, client, sha256, nbytes, path, progress=parts.progress.report_with_eta,
                   should_stop=should_stop, ref=selected.get('ref'), fetch=standin is None)
-    client.deadline = INFERENCE_TIMEOUT
+    client.deadline = INFERENCE_TIMEOUT if link.dial is None else WIFI_INFERENCE_TIMEOUT
     return client, spec
   except EngineMissing as e:
     # neither end has the bytes. Fetching them is a provisioning run's job;

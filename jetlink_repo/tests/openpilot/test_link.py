@@ -440,6 +440,14 @@ class BuildingOnroad(OpenpilotTest):
     client, _ = link.open_link(self.parts, self.link)
     assert client.deadline == link.INFERENCE_TIMEOUT
 
+  def test_over_wifi_the_frame_deadline_rides_out_a_quiet_phone(self):
+    # the hold rules publish the last plan meanwhile, and still hand back
+    # first at speed: 5 frames in a row, 250 ms
+    self.link.dial = ('172.20.10.1', 5599)
+    client, _ = link.open_link(self.parts, self.link)
+    assert client.deadline == link.WIFI_INFERENCE_TIMEOUT
+    assert link.INFERENCE_TIMEOUT < link.WIFI_INFERENCE_TIMEOUT < 0.5
+
   def test_the_join_thread_can_be_stopped_through_the_build(self):
     stop = object()
     link.open_link(self.parts, self.link, should_stop=stop)
