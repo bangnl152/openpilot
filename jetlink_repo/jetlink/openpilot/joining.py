@@ -50,7 +50,7 @@ import time
 from jetlink import protocol as P
 from jetlink.comma import gadget
 from jetlink.openpilot.interface import WIFI_DIAL
-from jetlink.openpilot import model_state
+from jetlink.openpilot import model_state, settings
 from jetlink.openpilot.model_state import JetlinkModelState
 from jetlink.transport.priority import background_thread
 
@@ -1023,7 +1023,8 @@ def join(parts, cam_w: int, cam_h: int, small) -> JoiningModelState:
       raise RuntimeError('no prepared warp for the server model geometry')
     # over Wi-Fi a phone's round trip sits at the hold line: its own rules
     state = JetlinkModelState(client, spec, warp, face=face, log=parts.log, event=op.event,
-                              rules=model_state.WIFI if link.dial is not None else None)
+                              rules=model_state.WIFI if link.dial is not None else None,
+                              pipeline=link.dial is not None and settings.pipelined())
     # last: its thread has an owner to stop it from here on
     state.ahead = _ahead(ready.get('cameras'), client, warp, (img_w * 2, img_h * 2), parts.log)
     return state

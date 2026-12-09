@@ -38,6 +38,9 @@ from jetlink.openpilot.interface import MODES, PORT_MODES, WIFI_DIAL, Keys
 # after an update. Absent or empty is the setting as it reads.
 DIAL_FILE = Path('/data/jetlink_tcp_server')
 DIAL_PORT = WIFI_DIAL[1]
+# Present: over Wi-Fi each frame publishes the previous frame's answer
+# (model_state.PIPELINE_SHIFT). Read when a large model is built
+PIPELINE_FILE = Path('/data/jetlink_pipeline')
 # the kernel's IPv4 routing table, where an interface's default gateway is
 ROUTE_FILE = Path('/proc/net/route')
 
@@ -131,6 +134,14 @@ def dial_configured() -> str | None:
     return DIAL_FILE.read_text().strip() or None
   except (OSError, UnicodeDecodeError):
     return None
+
+
+def pipelined() -> bool:
+  """Whether PIPELINE_FILE is there."""
+  try:
+    return PIPELINE_FILE.exists()
+  except OSError:
+    return False
 
 
 def _gateway(iface: str) -> str | None:

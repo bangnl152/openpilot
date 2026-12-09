@@ -66,6 +66,14 @@ PROVING_FRAMES = 20
 # single slow frame later is the comma's own stall, a warp or a send, which
 # handing back would not fix; only held frames say the host is behind
 SETTLING_FRAMES = 3
+# Pipelined (settings.PIPELINE_FILE, over Wi-Fi only): every frame publishes
+# the previous frame's answer rather than racing its own against HOLD_FRAME,
+# so a reply has a frame and a hold (about 87 ms from its send) instead of
+# about 37. Each frame asks the model for its action this much later
+# (action_t), and the plan is read this much further along
+# (get_action_from_model), so a plan one frame old drives the car where its
+# own frame's would have. A plan two frames old is a held frame as ever
+PIPELINE_SHIFT = 0.05
 
 
 @dataclass(frozen=True)
@@ -198,8 +206,13 @@ class JetlinkModelState:
 
   prev_desire: np.ndarray  # for tracking the rising edge of the pulse
 
-  def __init__(self, client, spec, warp, *, face, log, event, ahead=None, rules: HoldRules | None = None):
+  def __init__(self, client, spec, warp, *, face, log, event, ahead=None, rules: HoldRules | None = None,
+               pipeline: bool = False):
     self._log = log
+    # publish the previous frame's answer, shifted PIPELINE_SHIFT (see there)
+    self.pipeline = pipeline
+    # (frame_id, seq) of the frame sent before this one, while pipelined
+    self._prev: tuple[int, int] | None = None
     # when held frames hand back (HoldRules); None is the strict constants
     self.rules = rules
     # warps each frame before camerad publishes it and sends it ahead, when
@@ -218,6 +231,15 @@ class JetlinkModelState:
     self.LONG_SMOOTH_SECONDS = face.long_smooth_seconds
     self.PLANPLUS_CONTROL = 1.0
     self.get_action_from_model = face.get_action_from_model
+    if pipeline:
+      inner = face.get_action_from_model
+
+      def shifted(model_output, prev_action, lat_action_t, long_action_t, *rest):
+        # the plan published is one frame old: read it one frame further along
+        return inner(model_output, prev_action, lat_action_t + PIPELINE_SHIFT, long_action_t + PIPELINE_SHIFT, *rest)
+      self.get_action_from_model = shifted
+      log.warning("jetlink: pipelined: each frame publishes the previous frame's answer, %.0f ms further along",
+                  PIPELINE_SHIFT * 1e3)
 
     self.client = client
     self.spec = spec
@@ -345,7 +367,8 @@ class JetlinkModelState:
     self.npy['desire'][:] = np.where(desire - self.prev_desire > .99, desire, 0)
     self.prev_desire[:] = desire
     self.npy['traffic_convention'][:] = inputs['traffic_convention']
-    self.npy['action_t'][:] = inputs['action_t']
+    # pipelined, the answer is published a frame later: ask for the action then
+    self.npy['action_t'][:] = inputs['action_t'] + (PIPELINE_SHIFT if self.pipeline else 0.0)
 
     # free again once infer_begin returns: the gadget's io_submit and the
     # cable's sendmsg have copied it by then, before the next warp writes it
@@ -401,6 +424,9 @@ class JetlinkModelState:
     if after_enqueue is not None:
       after_enqueue()
     waiting_from = time.perf_counter()
+    if self.pipeline and not unused and self._can_hold:
+      return self._end_pipelined(frame, waiting_from)
+    self._prev = None if frame.seq is None else (self._frame_id, frame.seq)
     if frame.seq is None:
       model_output = None   # not sent (see send): held
     else:
@@ -423,10 +449,35 @@ class JetlinkModelState:
     if held and self.client.last_output is None:
       # unused, and nothing back yet: its reply is read by the next frame's drain
       return None
-    if self.ahead is not None and not held:
+    return self._published(frame, held, model_output, waiting_from, t4)
+
+  def _end_pipelined(self, frame: Frame, waiting_from: float) -> dict[str, np.ndarray]:
+    """A pipelined frame (PIPELINE_SHIFT): the previous frame's answer,
+    waited for no longer than this frame's hold. This frame's own stays out,
+    for the next frame. Held when the newest answer is older than that."""
+    prev, self._prev = self._prev, None if frame.seq is None else (self._frame_id, frame.seq)
+    answered = getattr(self.client, 'last_frame_id', None)
+    if prev is not None and (answered is None or answered < prev[0]):
+      try:
+        self.client.infer_end(prev[1], hold=max(0.0, self._hold_left(frame)))
+      except NotFinite:
+        self.trips.record(time.perf_counter() - frame.t0, self.client.last_timings[2])
+        raise
+    t4 = time.perf_counter()
+    answered = getattr(self.client, 'last_frame_id', None)
+    age = None if answered is None else max(0, self._frame_id - answered)
+    held = self.held = age is None or age >= 2
+    self.behind = self._note_hold(held, age)
+    self.trips.record(t4 - frame.t0, self.client.last_timings[2])
+    return self._published(frame, held, None, waiting_from, t4, pipelined=True)
+
+  def _published(self, frame: Frame, held: bool, model_output, waiting_from: float, t4: float,
+                 pipelined: bool = False) -> dict[str, np.ndarray]:
+    """The frame's outputs as modeld reads them, and its log line."""
+    if self.ahead is not None and not held and not pipelined:
       # by what became of the frame (used ahead, replaced, whole), for the early warp's report
       self.ahead.timed(self.client.last_timings[2], int((t4 - frame.t0) * 1e9))
-    outputs = self._outputs(self.client.last_output if held else model_output)
+    outputs = self._outputs(self.client.last_output if held or pipelined else model_output)
     # a frame past the budget is a dropped camera frame; send against reply
     # says which end it was. Held frames are a steady few on a marginal host,
     # so after the first they go to the log at TELEMETRY_PERIOD
