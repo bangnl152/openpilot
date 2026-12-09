@@ -81,6 +81,9 @@ PIPELINE_SHIFT = 0.05
 # ms and a little jitter dropped a camera frame (an invalid cameraOdometry,
 # then commIssue and locationdTemporaryError while engaged, drive f8)
 PIPELINE_HOLD = 0.030
+# the most frames a held plan is read further along (get_action_from_model,
+# pipelined): 0.6 s, the slow-speed hold limit; older than that it hands back
+MAX_PLAN_AGE = 12
 
 
 @dataclass(frozen=True)
@@ -220,6 +223,9 @@ class JetlinkModelState:
     self.pipeline = pipeline
     # (frame_id, seq) of the frame sent before this one, while pipelined
     self._prev: tuple[int, int] | None = None
+    # frames between the plan published and this frame, while pipelined: 1
+    # on time, more for a held one (unknown counts as 1), at most MAX_PLAN_AGE
+    self.plan_age = 1
     # when held frames hand back (HoldRules); None is the strict constants
     self.rules = rules
     # warps each frame before camerad publishes it and sends it ahead, when
@@ -242,8 +248,10 @@ class JetlinkModelState:
       inner = face.get_action_from_model
 
       def shifted(model_output, prev_action, lat_action_t, long_action_t, *rest):
-        # the plan published is one frame old: read it one frame further along
-        return inner(model_output, prev_action, lat_action_t + PIPELINE_SHIFT, long_action_t + PIPELINE_SHIFT, *rest)
+        # the plan published is one frame old, or more when held: read it as
+        # many frames further along
+        shift = PIPELINE_SHIFT * self.plan_age
+        return inner(model_output, prev_action, lat_action_t + shift, long_action_t + shift, *rest)
       self.get_action_from_model = shifted
       log.warning("jetlink: pipelined: each frame publishes the previous frame's answer, %.0f ms further along",
                   PIPELINE_SHIFT * 1e3)
@@ -333,6 +341,7 @@ class JetlinkModelState:
     stats = getattr(self.client, 'rtt_stats', dict)()
     if stats:
       stats.update(getattr(self.client, 'codec_stats', dict)())
+      stats.update(getattr(self.client.t, 'radio_stats', dict)())
       self._log.warning("jetlink: rtt %s", ' '.join(f'{k}={v}' for k, v in stats.items()))
 
   def prepare(self, bufs: dict, transforms: dict[str, np.ndarray], inputs: dict[str, np.ndarray]) -> None:
@@ -474,6 +483,7 @@ class JetlinkModelState:
     answered = getattr(self.client, 'last_frame_id', None)
     age = None if answered is None else max(0, self._frame_id - answered)
     held = self.held = age is None or age >= 2
+    self.plan_age = 1 if age is None else min(max(age, 1), MAX_PLAN_AGE)
     self.behind = self._note_hold(held, age)
     self.trips.record(t4 - frame.t0, self.client.last_timings[2])
     return self._published(frame, held, None, waiting_from, t4, pipelined=True)

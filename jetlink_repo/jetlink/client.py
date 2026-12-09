@@ -59,7 +59,7 @@ StopFn = Callable[[], bool]
 # it on those runs, or the log would carry zeros where it goes.
 RAW_PRED_ENV = 'SEND_RAW_PRED'
 # a frame answered this late logs where its time went (_note_rtt)
-STALL_LOG = 0.25
+STALL_LOG = 0.12
 # round trips kept between rtt_stats() calls: 10 s at 20 Hz, twice over
 RTTS_KEPT = 400
 

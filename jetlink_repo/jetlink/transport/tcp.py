@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import socket
+import struct
 from collections.abc import Iterator
 
 from jetlink import protocol as P
@@ -63,6 +64,26 @@ class TcpTransport(StreamTransport):
     before anywhere else. -1 where it cannot be read."""
     now = _softnet_dropped()
     return -1 if now < 0 or self._drops_at < 0 else now - self._drops_at
+
+  def radio_stats(self) -> dict:
+    """This socket's TCP since the last call (retransmitted segments, RTO
+    expiries, the send window now) and the Wi-Fi signal: what a link's stalls
+    line up with, for the rtt log line. {} where they cannot be read."""
+    out = {}
+    try:
+      info = tcp_info(self.sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, TCP_INFO_LEN))
+    except (OSError, AttributeError, ValueError):
+      info = None
+    if info is not None:
+      prev, self._tcp_prev = getattr(self, '_tcp_prev', None), info
+      if prev is not None:
+        out['retrans'] = info['total_retrans'] - prev['total_retrans']
+      out['cwnd'] = info['snd_cwnd']
+      out['tcp_rtt_ms'] = round(info['rtt_us'] / 1e3, 1)
+    level = wifi_level()
+    if level is not None:
+      out['wifi_dbm'] = level
+    return out
 
   # -- frames as datagrams ---------------------------------------------------
 
@@ -203,6 +224,31 @@ class TcpTransport(StreamTransport):
         let_go()
       except OSError:
         pass
+
+
+# struct tcp_info up to tcpi_total_retrans (Linux include/uapi/linux/tcp.h)
+TCP_INFO_LEN = 104
+_TCP_INFO = struct.Struct('<8B24I')
+
+
+def tcp_info(raw: bytes) -> dict:
+  """The fields radio_stats reads from a Linux TCP_INFO."""
+  v = _TCP_INFO.unpack_from(raw)[8:]
+  # u32s from tcpi_rto: rtt is the 16th, snd_cwnd the 19th, total_retrans the 24th
+  return {'rtt_us': v[15], 'snd_cwnd': v[18], 'total_retrans': v[23]}
+
+
+def wifi_level(path: str = '/proc/net/wireless', dev: str = 'wlan0') -> int | None:
+  """`dev`'s signal level in dBm, or None."""
+  try:
+    with open(path) as f:
+      for line in f:
+        name, _, rest = line.partition(':')
+        if name.strip() == dev:
+          return int(float(rest.split()[2]))
+  except (OSError, ValueError, IndexError):
+    pass
+  return None
 
 
 def _softnet_dropped(path: str = '/proc/net/softnet_stat') -> int:

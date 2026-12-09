@@ -833,6 +833,31 @@ class TestPipelined(ModelStateTest):
     self.assertTrue(state.held)
     self.assertEqual(state.trips.held, 1)
 
+  def test_a_held_plan_is_read_as_far_along_as_it_is_old(self):
+    seen = []
+    face = dataclasses.replace(fakes.FACE, get_action_from_model=lambda *args: seen.append(args))
+    state, client = self.pipelined(face)
+    client.keep = {3}   # never back: frame 4 publishes frame 2's answer
+    self.frames(state, 4)
+    self.assertEqual(state.plan_age, 2)
+    state.get_action_from_model('out', 'prev', 0.2, 0.3, 10.0)
+    self.assertAlmostEqual(seen[-1][2], 0.3)
+    self.assertAlmostEqual(seen[-1][3], 0.4)
+
+  def test_an_answer_back_on_time_is_read_one_frame_along_again(self):
+    state, client = self.pipelined()
+    client.keep = {3}
+    self.frames(state, 4)
+    client.keep = set()
+    self.frames(state, 2)
+    self.assertEqual(state.plan_age, 1)
+
+  def test_how_far_along_a_held_plan_is_read_is_bounded(self):
+    state, client = self.pipelined()
+    client.keep = set(range(3, 40))
+    self.frames(state, 30)
+    self.assertEqual(state.plan_age, model_state.MAX_PLAN_AGE)
+
   def test_the_model_is_asked_for_its_action_a_frame_later(self):
     state, client = self.pipelined()
     self.frames(state, 2)
