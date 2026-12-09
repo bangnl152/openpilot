@@ -111,9 +111,9 @@ def jetlink_params() -> dict:
   from openpilot.common.params import Params
   params = Params()
   out: dict = {'JetlinkLink': 1}   # Jetlink USB
-  # the selection is the big-model slot and the identity its pointer, both params
-  for key in ('JetlinkSpec', 'JetlinkModelPointers',
-              'ModelManager_ActiveBundleChestnut', 'ModelManager_ModelsCache_Chestnut'):
+  # the selection is the big-model slot; its identity is the comma's copy of the
+  # model index, a file under the model root rather than a param
+  for key in ('JetlinkSpec', 'ModelManager_ActiveBundleChestnut', 'ModelManager_ModelsCache_Chestnut'):
     value = params.get(key)
     if value is not None:
       out[key] = value
@@ -229,7 +229,8 @@ def main() -> int:
     replay_process,
   )
   from openpilot.tools.lib.logreader import LogReader
-  from openpilot.sunnypilot.jetlink_adapter import IN_CONTROL
+  from jetlink.openpilot.interface import load_adapter
+  IN_CONTROL = load_adapter(args.adapter).IN_CONTROL_SERVICES
 
   full = list(LogReader(str(rlog)))
   # process_replay's calibration and live-parameter snapshots are scattered through

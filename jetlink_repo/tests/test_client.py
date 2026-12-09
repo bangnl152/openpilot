@@ -17,6 +17,7 @@ from unittest import mock
 
 import numpy as np
 
+from jetlink import codec
 from jetlink import protocol as P
 from jetlink.client import JetlinkClient
 from jetlink.transport.base import LinkError
@@ -175,6 +176,21 @@ class FramesInFlight(SocketPairTest):
       self.client.drain()
     self.assertTrue(self.client.dead)
 
+  def test_a_frame_the_server_found_not_finite_is_raised_and_the_link_kept(self):
+    # the server's session goes on, keeping nothing of that frame
+    # (Session.infer), so the next frame is answered over the same link
+    for i, status in enumerate((P.Status.OK, P.Status.NOT_FINITE, P.Status.OK), 1):
+      seq = self.send(i)
+      self.answer(status)
+      if status == P.Status.OK:
+        self.assertEqual(self.client.infer_end(seq)[0], i)
+        continue
+      with self.assertRaisesRegex(P.NotFinite, 'frame 2'):
+        self.client.infer_end(seq)
+      self.assertFalse(self.client.dead)
+      self.assertEqual(self.client.waiting_for(), 0.0)
+      self.assertEqual(self.client.last_output[0], 1.0, 'a held frame publishes the last good one')
+
   def test_a_hello_forgets_the_frames_of_the_session_before(self):
     self.send(1)
 
@@ -293,3 +309,173 @@ class FramesAsDatagrams(FramesInFlight):
       for frame_id in range(1, 4):
         self.lose(frame_id)
     self.assertTrue(self.client.dead)
+
+  # -- a frame's image ahead of its request (openpilot.ahead) ----------------
+
+  def ahead(self, frame_id: int, fill: int = 3) -> bool:
+    spec = self.client.spec
+    return self.client.send_frame_part(frame_id, spec.warped_nbytes, [(0, bytes([fill]) * spec.warped_nbytes)], wait=False)
+
+  def request(self, frame_id: int) -> int:
+    """The request of a frame whose image went ahead, asked for as one modeld cannot lose."""
+    return self.client.infer_begin(None, bytes(self.client.spec.packed_nbytes), frame_id=frame_id, preloaded=True)
+
+  def test_an_image_ahead_goes_as_datagrams_and_its_request_behind_it(self):
+    self.greet(**self.offer())
+    self.assertTrue(self.client.t.frames_ahead)
+    spec = self.client.spec
+    self.assertTrue(self.ahead(7))
+    part_seq, part = self.take_frame()
+    _, _, msg_type, seq, _, length, _ = P.unpack_header(part)
+    self.assertEqual((msg_type, seq), (P.Msg.FRAME_PART, part_seq))
+    self.assertEqual(part[P.HEADER_SIZE + length - spec.warped_nbytes:P.HEADER_SIZE + length], bytes([3]) * spec.warped_nbytes)
+    self.assertGreater(len(P.datagram_pieces(len(part))), 1)
+    # the request after it, on the same channel, with a later seq: nothing can pass the image
+    req_seq = self.request(7)
+    got_seq, req = self.take_frame()
+    _, _, msg_type, _, _, _, _ = P.unpack_header(req)
+    frame_id, flags = P.unpack_infer_req(req, P.HEADER_SIZE)
+    self.assertEqual((msg_type, got_seq, frame_id), (P.Msg.INFER_REQ, req_seq, 7))
+    self.assertTrue(flags & P.Flag.FRAME_PRELOADED)
+    self.assertGreater(req_seq, part_seq)
+    with self.assertRaises(LinkError):
+      self.peer.recv(timeout=0.1)   # nothing on the stream
+
+  def test_a_request_follows_only_the_image_that_went_before_it(self):
+    self.greet(**self.offer())
+    self.assertTrue(self.ahead(7))
+    self.take_frame()
+    # frame 8's image never went ahead as datagrams: its request is the stream's
+    self.request(8)
+    self.assertEqual(self.peer.recv(timeout=2.0).msg_type, P.Msg.INFER_REQ)
+
+  def test_nothing_goes_ahead_on_a_socket_without_datagrams(self):
+    # a stream's send can wait for the phone, with the frame loop behind it
+    self.greet()
+    self.assertFalse(self.client.t.frames_ahead)
+    self.assertFalse(self.ahead(7))
+    with self.assertRaises(LinkError):
+      self.peer.recv(timeout=0.1)
+    # a part the caller waits for still goes, and its request with it, on the stream
+    spec = self.client.spec
+    self.assertTrue(self.client.send_frame_part(7, spec.warped_nbytes, [(0, bytes(spec.warped_nbytes))]))
+    self.request(7)
+    self.assertEqual([self.peer.recv(timeout=2.0).msg_type for _ in range(2)], [P.Msg.FRAME_PART, P.Msg.INFER_REQ])
+
+  def test_an_image_the_kernel_has_no_room_for_did_not_go_and_nothing_waited(self):
+    self.greet(**self.offer())
+    udp, token = self.client.t._udp
+    sent = []
+
+    def sendmsg(bufs, ancdata=(), flags=0):
+      self.assertTrue(flags & socket.MSG_DONTWAIT)
+      if sent:
+        raise BlockingIOError
+      sent.append(1)
+      return sum(memoryview(b).nbytes for b in bufs)
+    self.client.t._udp = (mock.Mock(sendmsg=sendmsg), token)
+    self.assertFalse(self.ahead(7))
+    self.client.t._udp = (udp, token)
+    self.assertFalse(self.client.dead)
+    # so the frame goes whole, and a request for it would not be sent after datagrams that never were
+    self.request(7)
+    self.assertEqual(self.peer.recv(timeout=2.0).msg_type, P.Msg.INFER_REQ)
+
+
+@unittest.skipUnless(codec.available(), 'needs zstandard')
+class FramesCompressed(FramesInFlight):
+  """A server that lists codec.CODEC in its hello gets the warped frame
+  compressed, Flag.COMPRESSED set, and the packed inputs unchanged after it."""
+
+  def greet(self, **offer) -> None:
+    def serve():
+      msg = self.peer.recv(timeout=2.0)
+      self.peer.send_json(P.Msg.HELLO_RESP, msg.seq, {'device': 'test', **offer})
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    self.client.hello(timeout=2.0)
+    t.join(2.0)
+
+  def frame(self):
+    spec = self.client.spec
+    rng = np.random.default_rng(1)
+    # a smooth picture with some noise, as a road is
+    base = np.linspace(0, 200, spec.warped_shape[-1], dtype=np.float32)
+    warped = (base + rng.normal(0, 2, spec.warped_shape)).clip(0, 255).astype(np.uint8)
+    packed = rng.normal(size=spec.packed_nbytes // 4).astype(np.float32)
+    return warped, packed
+
+  def test_an_offer_compresses_the_frame_and_it_decodes_to_the_same_bytes(self):
+    self.greet(frame_codecs=[codec.CODEC])
+    self.assertTrue(self.client.compress)
+    warped, packed = self.frame()
+    self.client.infer_begin(warped, packed, frame_id=3)
+    msg = self.peer.recv(timeout=2.0)
+    frame_id, flags = P.unpack_infer_req(msg.payload)
+    self.assertEqual(frame_id, 3)
+    self.assertTrue(flags & P.Flag.COMPRESSED)
+    body = bytes(msg.payload)[P.INFER_REQ_SIZE:]
+    encoded, tail = body[:-len(packed.tobytes())], body[-len(packed.tobytes()):]
+    self.assertEqual(tail, packed.tobytes())
+    np.testing.assert_array_equal(codec.decode(encoded, self.client.spec.warped_shape), warped)
+    self.assertLess(len(encoded), warped.nbytes)
+    self.assertEqual(self.client.codec_stats()['codec'], codec.CODEC)
+
+  def test_no_offer_or_turned_off_sends_the_frame_as_it_is(self):
+    self.greet()
+    self.assertFalse(self.client.compress)
+    self.client.allow_compression = False
+    self.greet(frame_codecs=[codec.CODEC])
+    self.assertFalse(self.client.compress)
+    warped, packed = self.frame()
+    self.client.infer_begin(warped, packed, frame_id=4)
+    msg = self.peer.recv(timeout=2.0)
+    self.assertFalse(P.unpack_infer_req(msg.payload)[1] & P.Flag.COMPRESSED)
+    self.assertEqual(bytes(msg.payload)[P.INFER_REQ_SIZE:], warped.tobytes() + packed.tobytes())
+    self.assertEqual(self.client.codec_stats(), {})
+
+
+class SkipWhenBehind(FramesInFlight):
+  """Over Wi-Fi or a LAN a frame the comma can do without is not queued
+  behind two unanswered ones (TcpTransport.max_in_flight): it is held, not
+  encoded or sent, and counted."""
+
+  def hold(self, frame_id: int):
+    spec = self.client.spec
+    return self.client.infer_begin(bytes(spec.warped_nbytes), bytes(spec.packed_nbytes), frame_id=frame_id,
+                                   skip_if_busy=True)
+
+  def test_a_third_frame_behind_two_unanswered_is_skipped(self):
+    self.assertEqual(self.client.t.max_in_flight, 2)
+    t = threading.Thread(target=lambda: [self.peer.recv(timeout=2.0) for _ in range(2)], daemon=True)
+    t.start()
+    self.assertIsNotNone(self.hold(1))
+    self.assertIsNotNone(self.hold(2))
+    t.join(2.0)
+    self.assertIsNone(self.hold(3))
+    self.assertEqual(self.client.frames_skipped, 1)
+    with self.assertRaises(LinkError):
+      self.peer.recv(timeout=0.1)   # nothing more on the stream
+
+  def test_a_frame_that_cannot_be_held_is_never_skipped(self):
+    t = self.answering(3)
+    for i in (1, 2, 3):
+      self.assertIsNotNone(self.send(i))
+    t.join(2.0)
+
+  def test_the_cable_has_no_such_limit(self):
+    with mock.patch.object(TcpTransport, 'on_the_cable', return_value=True):
+      self.client.t._cable = None
+      self.assertEqual(self.client.t.max_in_flight, 0)
+
+  def test_the_round_trip_line_splits_server_and_link_and_starts_over(self):
+    t = self.answering(2)
+    for i in (1, 2):
+      self.client.infer_end(self.send(i))
+    t.join(2.0)
+    self.assertEqual(self.client.last_frame_id, 2)
+    stats = self.client.rtt_stats()
+    self.assertEqual(stats['n'], 2)
+    self.assertEqual(stats['skipped'], 0)
+    self.assertIn('link_p90', stats)
+    self.assertEqual(self.client.rtt_stats(), {})

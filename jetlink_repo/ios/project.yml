@@ -43,7 +43,9 @@ targets:
       path: Resources/Info.plist
       properties:
         CFBundleName: Jetlink
-        CFBundleDisplayName: Jetlink
+        # Jetlink unless the xcconfig says otherwise: a fork's TestFlight
+        # build sits beside the store app under a name of its own
+        CFBundleDisplayName: $(JETLINK_DISPLAY_NAME)
         CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)

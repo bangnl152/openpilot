@@ -8,6 +8,9 @@
 # It needs APPLE_TEAM_ID and the notary key (docs/publishing.md), and the key
 # needs the Admin role: xcodebuild makes the signing certificates and profiles
 # with it. Without them it does nothing, so a fork's release still finishes.
+# A fork that publishes its own build sets the repository variables
+# JETLINK_BUNDLE_ID (an app of its own in App Store Connect) and, optionally,
+# JETLINK_DISPLAY_NAME and TESTFLIGHT_NOTES.
 name: TestFlight
 
 on:
@@ -100,6 +103,11 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
           UPLOAD: ${{ inputs.upload && '1' || '0' }}
           TESTFLIGHT_GROUP: ${{ inputs.group }}
+          # a fork's app: the repository's variables (not secrets) name its
+          # bundle ID and the name under the icon; unset is the store app's
+          JETLINK_BUNDLE_ID: ${{ vars.JETLINK_BUNDLE_ID }}
+          JETLINK_DISPLAY_NAME: ${{ vars.JETLINK_DISPLAY_NAME }}
+          TESTFLIGHT_NOTES: ${{ vars.TESTFLIGHT_NOTES }}
         run: ios/scripts/testflight.sh
         # On a rerun after the upload went through, it publishes that build
         # rather than making another.

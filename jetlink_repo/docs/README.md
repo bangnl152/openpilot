@@ -3,11 +3,14 @@
 ## Set up
 
 Choose your computer. Each guide covers installation and connection.
+The comma runs an openpilot fork with Jetlink support (zoompilot, StarPilot);
+the guides give zoompilot's steps and settings.
 
 - [Jetson](jetson.md)
 - [Mac](macos-app.md)
 - [Linux PC](linux-pc.md)
 - [iPhone and iPad](iphone-app.md)
+  ([over its Wi-Fi hotspot](wifi-hotspot.md), no cable)
 - [Android (experimental)](android-app.md)
 
 ## After setup
@@ -18,4 +21,5 @@ Choose your computer. Each guide covers installation and connection.
 - [Updates and rollback](releasing.md).
 
 [Cables and power](transport.md) · [Operating limits](status.md) ·
-[Developer and advanced reference](development.md)
+[Developer and advanced reference](development.md) ·
+[Add Jetlink to an openpilot fork](porting.md)

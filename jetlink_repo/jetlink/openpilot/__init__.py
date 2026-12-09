@@ -11,14 +11,21 @@ The fork implements Openpilot (interface.py) once, in an adapter module that
 holds every openpilot import, binds it here (bind) and calls the methods of
 the Jetlink that comes back. That is the whole contract between the two repos:
 the names in __all__, the Jetlink methods and Status, which
-tests/openpilot/test_api.py and test_interface.py pin. API names its version:
-the adapter checks it exactly and treats any other value as jetlink being
-absent, an offroad alert and no link rather than a crash. Everything else in
-this package is jetlink's own and changes without notice.
+tests/openpilot/test_api.py and test_interface.py pin, and the facade the
+fork's hook lines call them through (hooks.py) and the kit its CI runs
+(testing.py). API names its version: an adapter declares the one it was
+written to, hooks.Hooks refuses one it does not accept, and the fork treats
+that as jetlink being absent, an offroad alert and no link rather than a
+crash. Everything else in this package is internal to jetlink and may change
+at any time.
 
-API changes only for a breaking change to the contract. A new Status field, a
-new Jetlink method, or a new interface member that jetlink reads with getattr
-and a fallback, is additive and keeps it.
+API changes only for a breaking change to the contract: removing or renaming
+anything in it, changing what one of its members means, or making an optional
+member required. A new Status field, a new Jetlink method, or a new interface
+member that jetlink reads with getattr and a fallback, is additive and keeps
+it. A bump keeps the previous API working for one minor release, so a fork can
+move its pin and then its adapter. Each release that changes the contract
+says how in its CHANGELOG section (Forks, docs/publishing.md).
 
 Imported by the resident gadget owner, so nothing heavy at module level: the
 parts a heavy process uses are imported when it first uses them.
@@ -28,17 +35,15 @@ from __future__ import annotations
 import time
 
 from jetlink.comma import gadget
+from jetlink.openpilot.events import Flags, SwapEvents
 from jetlink.openpilot.interface import MODES, STATES, Keys, ModelFace, Openpilot, OwnerConfig, conformance
 from jetlink.openpilot.parts import Parts, for_this_process
 from jetlink.openpilot.status import Status
 
-# 2: modeld writes in_control onto the joining model before every frame, where
-# jetlink polled the adapter's engagement() (2026-10-05). An adapter of API 1
-# never writes it, and its large model would wait for a window forever
-API = 2
+API = 4
 
 __all__ = ['API', 'MODES', 'STATES', 'Jetlink', 'Keys', 'ModelFace', 'Openpilot', 'OwnerConfig', 'Status', 'bind',
-           'conformance']
+           'conformance', 'SHUTDOWN_TIMEOUT', 'Flags', 'SwapEvents']
 
 # how long a power-off request waits for the owner's run to shut the Jetson
 # down before it is withdrawn. Wake from suspend is ~8 s to a server
@@ -64,6 +69,11 @@ class Jetlink:
     self._failures: dict[str, str] = {}
     # when this process asked for the Jetson to power off, until it was taken
     self._shutdown_asked: float | None = None
+    # shutdown_step: has it run in this process, and has it said yes
+    self._stepped = False
+    self._may_power_off = False
+    # the joining model's handovers as handed_over() last saw them
+    self._handovers = 0
 
   def _read(self, what: str, read, fallback):
     """read(), or fallback(error) when it raises. The readers never raise:
@@ -99,6 +109,15 @@ class Jetlink:
     mode = self._mode()
     return self._read('the status', lambda: status.read(self._parts, mode), lambda error: status.failed(error, mode))
 
+  def runtime(self):
+    """What modeld runs (status.Runtime), the part of status() that changes
+    while driving, for a loop: the setting, the chestnut test and modeld's
+    record, nothing else. The chestnut test may walk the USB devices in sysfs,
+    once per parts.CHESTNUT_TTL (2 s), as status() does. None where
+    status().running is None for want of the link: off, or beside a chestnut."""
+    from jetlink.openpilot import status
+    return status.runtime() if self.enabled() else None
+
   def model_state(self, ref: str) -> str | None:
     """One catalog model for the picker's list: 'ready' (built on the Jetson),
     'downloaded' (on the comma) or None. Asked when a list opens."""
@@ -126,7 +145,8 @@ class Jetlink:
     # the link is not worth waiting for: attach() joins in the background.
     # enabled() is the setting alone, so this is where a device that cannot
     # present a gadget at all says so; nothing here would ever reach a Jetson
-    if not gadget.link_configured():
+    # Over Wi-Fi there is no gadget: modeld dials the phone itself
+    if self._mode() != 'wifi' and not gadget.link_configured():
       self._log.warning("jetlink: no usable gadget (%s), staying on the small model",
                         gadget.gadget_error() or 'not set up')
       return False
@@ -145,9 +165,10 @@ class Jetlink:
   def attach(self, small, cam_w: int, cam_h: int):
     """Join the link to modeld, once the camera is up and `small` is built:
     the joining model, which drives as `small` until the Jetson is there.
-    Before every run() modeld writes onto it `in_control` (is openpilot or
-    MADS in control? it swaps only while not) and `frame_drop_ratio` (its
-    share of dropped camera frames, which hands a lagging large model back).
+    Before every run() it asks the adapter's in_control() (is openpilot or
+    MADS in control? it swaps only while not), and modeld writes onto it
+    `frame_drop_ratio` (its share of dropped camera frames, which hands a
+    lagging large model back).
 
     None unless prepare() said yes in this process: without it the GPU's
     thread would start on modeld's realtime core. If the joining model cannot
@@ -161,6 +182,23 @@ class Jetlink:
     except Exception:
       self._log.exception("jetlink load failed")
       return small
+
+  def handed_over(self, model) -> bool:
+    """modeld, after every run(): did it change which model drives? The
+    joining model counts its swaps and hand-backs (JoinedModel.handovers),
+    and the stall of one is not lag, nor are the drops of its frame. Any
+    other model has no count and never hands over. Since the last call in
+    this process, which runs one modeld loop."""
+    handovers = getattr(model, 'handovers', 0)
+    changed, self._handovers = handovers != self._handovers, handovers
+    return changed
+
+  def state(self, model) -> str:
+    """What modeld publishes as the big model's state: the model's
+    big_model_state as it is, one of STATES on a joining model, and 'none' for
+    a model without one. A fork's capnp enum holds exactly STATES, so a value
+    outside it would raise on the frame thread."""
+    return getattr(model, 'big_model_state', 'none')
 
   def request_shutdown(self, reason: str = '') -> bool:
     """The device is powering off for good: ask for the Jetson to go down
@@ -189,9 +227,47 @@ class Jetlink:
     the Jetson powered off later, when nobody wants it off, and the log says
     the request went unanswered."""
     try:
-      pending = gadget.SHUTDOWN_REQUEST.exists()
+      return self._pending()
     except Exception:
       return False
+
+  def shutdown_step(self, should_shutdown: bool, reason: str = '') -> bool:
+    """hardwared, every loop: may the device power off now? True once it may
+    (put DoShutdown), and from then on. False while should_shutdown is False
+    and nothing has been asked. The first True asks once (request_shutdown):
+    True at once when there was nothing to ask, otherwise once the owner has
+    taken the request, or SHUTDOWN_TIMEOUT after asking, when it is withdrawn.
+    Once asked, should_shutdown is not read again, and the caller keeps no
+    timer. A stat a call. Never raises: a failure once a power-off is wanted
+    is a yes, since a jetlink bug must not keep a comma on to drain the car's
+    battery, and one before then is a no."""
+    if self._may_power_off:
+      return True
+    try:
+      first, self._stepped = not self._stepped, True
+      # a request this process did not write: a partial one, or one from a
+      # hardwared that has since restarted. Left, the owner would power the
+      # Jetson off whenever it next saw one, maybe a drive later
+      if first and self._shutdown_asked is None:
+        gadget.finish_shutdown()
+      if self._shutdown_asked is None and not should_shutdown:
+        return False
+      asked = self._shutdown_asked is not None or self.request_shutdown(reason)
+      self._may_power_off = not asked or not self._pending()
+    except Exception:
+      self._log.exception("jetlink: the shutdown step failed")
+      if self._shutdown_asked is not None:
+        # nobody follows the request any more, so it must not stay for the owner
+        try:
+          gadget.finish_shutdown()
+        except Exception:
+          pass
+      self._may_power_off = should_shutdown or self._shutdown_asked is not None
+    return self._may_power_off
+
+  def _pending(self) -> bool:
+    """shutdown_pending(), raising."""
+    pending = gadget.SHUTDOWN_REQUEST.exists()
     asked, now = self._shutdown_asked, time.monotonic()
     if asked is None:
       return pending
@@ -227,13 +303,34 @@ class Jetlink:
     self._shutdown_asked = time.monotonic()
     return True
 
-  def should_extend_catalog(self) -> bool:
-    """Should the model manager's big-model catalog carry the newer catalogs'
-    models? With no chestnut fitted. Hardware, not the link setting: the model
-    manager drops a pick its catalog does not list."""
+  def lists_big_models(self) -> bool:
+    """Is the model manager's big-model list jetlink's (big_catalog) rather
+    than sunnypilot's? With no chestnut fitted. Hardware, not the link
+    setting: the model manager drops a pick its catalog does not list."""
     return not self._parts.chestnut_fitted()
 
+  def big_catalog(self, selector: int) -> dict | None:
+    """The model index as the model manager's big-model catalog, every bundle
+    at `selector` (its REQUIRED_JSON_VERSION), fetched again
+    (Models.big_catalog). None when it cannot be had, offline say, and the
+    model manager keeps the list it has."""
+    from jetlink.registry.index import RegistryError
+    try:
+      return self._parts.models.big_catalog(selector)
+    except RegistryError as e:
+      self._log.warning("jetlink: could not fetch the model index: %s", e)
+      return None
+
+  def listed_ref(self, ref: str) -> str | None:
+    """The ref big_catalog() lists a pick's model under, for a pick a new list
+    no longer names: a recompile is listed once, under its newest ref. None
+    while the list is not jetlink's (lists_big_models)."""
+    return self._parts.models.listed_ref(ref) if self.lists_big_models() else None
+
+  # API 3's, until the next minor release: the catalog is left as fetched.
+  # Its picks still drive, since the index knows every ref it ever saw
+  def should_extend_catalog(self) -> bool:
+    return False
+
   def extend_catalog(self, catalog: dict) -> dict:
-    """The big-model catalog the model manager fetched, with the models newer
-    catalogs list folded in. Never raises."""
-    return self._parts.models.big_catalog(catalog)
+    return catalog

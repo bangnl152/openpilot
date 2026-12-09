@@ -7,8 +7,8 @@ See the LICENSE file in the root directory for more details.
 The comma's one root script and its wrapper. The wrapper against a fake
 subprocess.run; the script's port and vm subcommands against a fake debugfs
 and /proc/sys (tests/comma_fakes.py), run without sudo through its override
-variables. gadget, net, check and teardown need a real configfs and are
-bench-only.
+variables. gadget, net, check and teardown need a real configfs and are not
+tested here.
 """
 from __future__ import annotations
 
@@ -52,9 +52,28 @@ def fake_run(monkeypatch):
 
 # -- the wrapper ------------------------------------------------------------
 
-def test_the_script_is_the_checkouts():
-  assert root.SCRIPT == REPO / 'scripts' / 'comma' / 'jetlink-root.sh'
+def test_the_script_is_the_packages():
+  assert root.SCRIPT.resolve() == REPO / 'jetlink' / 'comma' / 'jetlink-root.sh'
   assert root.SCRIPT.is_file()
+  assert os.access(root.SCRIPT, os.X_OK)
+
+
+@pytest.mark.skipif(shutil.which('git') is None or not (REPO / '.git').exists(), reason='needs a git checkout')
+def test_the_script_is_executable_in_git():
+  # so a checkout's copy, and the stub under scripts/comma, run as themselves too
+  for path in (root.SCRIPT.resolve(), REPO / 'scripts' / 'comma' / 'jetlink-root.sh'):
+    entry = subprocess.run(['git', 'ls-files', '-s', str(path.relative_to(REPO))], cwd=REPO, capture_output=True, text=True,
+                           check=True).stdout
+    assert entry.split(' ')[0] == '100755', (path, entry)
+
+
+def test_the_old_path_forwards_to_the_script(tmp_path):
+  # an owner from before the move still runs scripts/comma/jetlink-root.sh; after v0.9.x this goes
+  old = REPO / 'scripts' / 'comma' / 'jetlink-root.sh'
+  assert os.access(old, os.X_OK)
+  proc_sys(tmp_path, STOCK)
+  assert run_script(tmp_path, 'vm', 'apply', script=old).returncode == 0
+  assert read_all(tmp_path, TUNED) == TUNED
 
 
 @pytest.mark.parametrize('args, timeout', [
@@ -230,6 +249,81 @@ def test_a_voter_is_forced_and_let_go(tmp_path, lever, force, value):
   assert (lever / 'force_val').read_text().strip() == '0'
 
 
+@pytest.mark.parametrize('setting, cut', [('1', True), ('2', True), ('0', False), ('3', False), ('', False), (None, False)])
+def test_boot_cuts_the_draw_while_the_link_is_on(tmp_path, setting, cut):
+  # the launch script, before manager: usb and ios hold the port; off, Wi-Fi
+  # (3, which never touches it) and no setting do not
+  lever = usb_icl(tmp_path)
+  lever.mkdir()
+  path = tmp_path / 'JetlinkLink'
+  if setting is not None:
+    path.write_text(setting)
+  assert run_script(tmp_path, 'boot', str(path)).returncode == 0
+  assert (lever / 'force_active').is_file() == cut
+  if cut:
+    assert (lever / 'force_val').read_text().strip() == '0'
+
+
+def test_boot_leaves_the_port_alone_with_a_wifi_server_named(tmp_path):
+  # a fork's comma set to iOS with the Wi-Fi dial file (settings.DIAL_FILE) is Wi-Fi
+  lever = usb_icl(tmp_path)
+  lever.mkdir()
+  (tmp_path / 'jetlink_tcp_server').write_text('wlan0\n')
+  path = tmp_path / 'JetlinkLink'
+  path.write_text('2')
+  assert run_script(tmp_path, 'boot', str(path)).returncode == 0
+  assert not (lever / 'force_active').is_file()
+
+
+def fake_ip(tmp_path: Path, get: str, shown: str = '') -> Path:
+  """An ip(8) that answers `route get` with `get` and `route show` with
+  `shown`, and records every call."""
+  calls = tmp_path / 'ip-calls'
+  ip = tmp_path / 'ip'
+  ip.write_text(f"""#!/usr/bin/env bash
+echo "$*" >> {calls}
+case "$*" in
+  *"route get"*) printf '%s\\n' "{get}" ;;
+  *"route show"*) printf '%s' "{shown}" ;;
+esac
+""")
+  ip.chmod(0o755)
+  return ip
+
+
+def ip_calls(tmp_path: Path) -> list[str]:
+  path = tmp_path / 'ip-calls'
+  return path.read_text().splitlines() if path.exists() else []
+
+
+def test_wifi_tune_routes_a_phone_on_the_link_with_a_short_rto(tmp_path):
+  ip = fake_ip(tmp_path, '172.20.10.1 dev wlan0 src 172.20.10.4 uid 1000')
+  assert run_script(tmp_path, 'wifi', 'tune', '172.20.10.1', ip=ip).returncode == 0
+  assert ip_calls(tmp_path)[-1] == '-4 route replace 172.20.10.1/32 dev wlan0 rto_min 30ms quickack 1'
+
+
+def test_wifi_tune_is_once(tmp_path):
+  ip = fake_ip(tmp_path, '172.20.10.1 dev wlan0 src 172.20.10.4', shown='172.20.10.1 dev wlan0 scope link rto_min lock 30ms quickack 1')
+  assert run_script(tmp_path, 'wifi', 'tune', '172.20.10.1', ip=ip).returncode == 0
+  assert not any('replace' in call for call in ip_calls(tmp_path))
+
+
+@pytest.mark.parametrize('get', ['10.0.0.9 via 192.168.1.1 dev wlan0 src 192.168.1.20', 'local 192.168.1.20 dev lo src 192.168.1.20'])
+def test_wifi_tune_leaves_a_host_off_the_link_alone(tmp_path, get):
+  ip = fake_ip(tmp_path, get)
+  assert run_script(tmp_path, 'wifi', 'tune', get.split()[0 if 'via' in get else 1], ip=ip).returncode == 0
+  assert not any('replace' in call for call in ip_calls(tmp_path))
+
+
+@pytest.mark.parametrize('host, says', [('wlan0', 'not an IPv4 address'), ('1.2.3.4; reboot', 'not an IPv4 address'),
+                                        ('172.20.10.1', 'no route')])
+def test_wifi_tune_refuses(tmp_path, host, says):
+  result = run_script(tmp_path, 'wifi', 'tune', host, ip=fake_ip(tmp_path, ''))
+  assert result.returncode == 1
+  assert says in result.stderr
+  assert not any('replace' in call for call in ip_calls(tmp_path))
+
+
 @pytest.mark.parametrize('args, made, says', [
   (('port', 'hold'), None, 'could not force'),
   (('port', 'off'), None, 'could not release'),
@@ -337,7 +431,8 @@ def test_rps_without_the_cable_network_says_so(tmp_path):
 
 @pytest.mark.parametrize('args', [(), ('setup',), ('--ios',), ('gadget', '--net'), ('port',), ('port', 'on'), ('udc',),
                                   ('udc', 'on'), ('vm',), ('vm', 'undo'),
-                                  ('draw',), ('draw', 'cut')])
+                                  ('draw',), ('draw', 'cut'), ('boot',), ('boot', 'a', 'b'),
+                                  ('wifi',), ('wifi', 'tune'), ('wifi', 'up', '1.2.3.4')])
 def test_anything_else_is_usage(tmp_path, args):
   result = run_script(tmp_path, *args)
   assert result.returncode == 2

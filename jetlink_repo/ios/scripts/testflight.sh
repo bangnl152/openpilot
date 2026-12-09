@@ -52,6 +52,8 @@ case "$VERSION" in
 esac
 BUILD_NUMBER="${JETLINK_BUILD:-$(git -C "$REPO_ROOT" rev-list --count HEAD)}"
 BUNDLE_ID="${JETLINK_BUNDLE_ID:-io.zoompilot.jetlink}"
+# a fork's build, beside the store app, under a name of its own
+DISPLAY_NAME="${JETLINK_DISPLAY_NAME:-Jetlink VN}"
 export ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_PATH
 export JETLINK_BUNDLE_ID="$BUNDLE_ID"
 
@@ -95,7 +97,7 @@ echo "==> generating the project"
 # xcodebuild below
 JETLINK_VERSION=0.0.0 JETLINK_BUILD=1 xcodegen generate --spec "$IOS_DIR/project.yml" --project "$IOS_DIR" --quiet
 
-echo "==> archiving $BUNDLE_ID $VERSION ($BUILD_NUMBER) for team $JETLINK_TEAM"
+echo "==> archiving $BUNDLE_ID ($DISPLAY_NAME) $VERSION ($BUILD_NUMBER) for team $JETLINK_TEAM"
 ARCHIVE="$BUILD/Jetlink.xcarchive"
 rm -rf "$ARCHIVE" "$BUILD/export"
 xcodebuild archive \
@@ -108,6 +110,7 @@ xcodebuild archive \
   "${AUTH[@]}" \
   "DEVELOPMENT_TEAM=$JETLINK_TEAM" \
   "PRODUCT_BUNDLE_IDENTIFIER=$BUNDLE_ID" \
+  "JETLINK_DISPLAY_NAME=$DISPLAY_NAME" \
   "MARKETING_VERSION=$VERSION" \
   "CURRENT_PROJECT_VERSION=$BUILD_NUMBER"
 

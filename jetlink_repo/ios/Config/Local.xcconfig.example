@@ -5,3 +5,5 @@
 
 DEVELOPMENT_TEAM = ABCDE12345
 PRODUCT_BUNDLE_IDENTIFIER = com.yourname.jetlink
+// Optional: the name under the icon, for a build that sits beside the store app
+// JETLINK_DISPLAY_NAME = Jetlink VN

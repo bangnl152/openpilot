@@ -6,5 +6,7 @@
 
 DEVELOPMENT_TEAM =
 PRODUCT_BUNDLE_IDENTIFIER = io.zoompilot.jetlink
+// the name under the icon; a build of a fork beside the store app takes its own
+JETLINK_DISPLAY_NAME = Jetlink VN
 
 #include? "Local.xcconfig"
