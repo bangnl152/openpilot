@@ -822,6 +822,7 @@ class TestPipelined(ModelStateTest):
     self.frames(state, 4)
     self.assertIsNotNone(client.holds[-1])
     self.assertGreaterEqual(client.holds[-1], 0.0)
+    self.assertLessEqual(client.holds[-1], model_state.PIPELINE_HOLD, 'the shorter pipelined hold, not HOLD_FRAME')
     self.assertEqual(client.last_frame_id, 3)
     self.assertFalse(state.held)
 

@@ -74,6 +74,13 @@ SETTLING_FRAMES = 3
 # (get_action_from_model), so a plan one frame old drives the car where its
 # own frame's would have. A plan two frames old is a held frame as ever
 PIPELINE_SHIFT = 0.05
+# How far into a pipelined frame it waits for the previous frame's answer,
+# from its warp's start, where HOLD_FRAME is the frame's own. That answer
+# went out a frame earlier, so this still gives it about 73 ms from its send,
+# and modeld keeps 20 ms of its 50: at HOLD_FRAME every big frame took 47-48
+# ms and a little jitter dropped a camera frame (an invalid cameraOdometry,
+# then commIssue and locationdTemporaryError while engaged, drive f8)
+PIPELINE_HOLD = 0.030
 
 
 @dataclass(frozen=True)
@@ -459,7 +466,7 @@ class JetlinkModelState:
     answered = getattr(self.client, 'last_frame_id', None)
     if prev is not None and (answered is None or answered < prev[0]):
       try:
-        self.client.infer_end(prev[1], hold=max(0.0, self._hold_left(frame)))
+        self.client.infer_end(prev[1], hold=max(0.0, PIPELINE_HOLD - (time.perf_counter() - frame.t0)))
       except NotFinite:
         self.trips.record(time.perf_counter() - frame.t0, self.client.last_timings[2])
         raise
