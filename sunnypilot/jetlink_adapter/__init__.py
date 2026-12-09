@@ -65,6 +65,19 @@ OWNER_LOG = Path('/data/log/jetlink-owner.log')
 
 _AGNOS = os.path.isfile('/AGNOS')
 
+# modeld's own SubMaster (share_submaster), which in_control() reads when
+# there is one. A SubMaster of the adapter's own is one more reader on
+# carState: msgq has 15 a queue, and past them it evicts every reader, over
+# and over, so calibrationd and locationd lose carState and nothing engages
+_MODELD_SM = None
+
+
+def share_submaster(sm) -> None:
+  """modeld, once: its SubMaster, which has IN_CONTROL's services and is
+  updated every frame, so in_control() opens no reader of its own."""
+  global _MODELD_SM
+  _MODELD_SM = sm
+
 
 def _params_dir() -> Path:
   """The params store's directory, by params.cc and hw.h's rule. The
@@ -140,6 +153,10 @@ def adapter_class():
       # Stock's, over cereal at the top level (qmpilot has no openpilot.cereal):
       # a poll that never waits; late, invalid or failing counts as in control
       try:
+        if _MODELD_SM is not None:
+          # modeld's, updated by modeld: read, never updated here
+          sm = _MODELD_SM
+          return bool(not (sm.all_alive(IN_CONTROL) and sm.all_valid(IN_CONTROL)) or self.engaged(sm))
         if self._sm is None:
           if time.monotonic() < self._sm_after:
             return True
