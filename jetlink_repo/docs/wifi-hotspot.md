@@ -16,8 +16,8 @@ Max running Cinque Terre V2.
 On the phone (Jetlink 0.10.4 or later):
 
 1. Settings > Personal Hotspot on, **Maximize Compatibility off** (5 GHz).
-2. In Jetlink, tap **Version** seven times to show **Developer**, then turn on
-   **Connect over Wi-Fi**. Leave **Compress Frames** on.
+2. In Jetlink's Settings, under **Wi-Fi**, turn on **Connect over Wi-Fi**.
+   Leave **Compress Frames** on.
 3. Pick the model on the comma, then load the same one in the app and run it
    with **Neural Engine Only** if the app offers it: V2 ran 24 ms a frame
    there against 51 on the Neural Engine and the GPU.

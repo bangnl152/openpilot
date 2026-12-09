@@ -1617,6 +1617,8 @@ class FakeSplitModel(FakeModel):
     self.v_ego = None
     self.rules = model_state.WIFI
     self.curvature = 0.001   # what its output asks for (1/m)
+    self.ends = []           # each end()'s unused, in order
+    self.answers = True      # does an end() leave the client an output to hold
 
   def prepare(self, bufs, transforms, inputs):
     self.order.append('prepare')
@@ -1629,6 +1631,9 @@ class FakeSplitModel(FakeModel):
   def end(self, after_enqueue=None, unused=False):
     self.order.append('end')
     self.ended += 1
+    self.ends.append(unused)
+    if self.answers and hasattr(self.client, 'last_output'):
+      self.client.last_output = np.zeros(1)
     self.behind = f'held frame {self.ended} of the first {self.rules.proving}' if self.ended in self.late else None
     return {'from': self.name, 'desired_curvature': np.array([[self.curvature]])}
 
@@ -1636,14 +1641,12 @@ class FakeSplitModel(FakeModel):
 PROOF = model_state.WIFI.proving
 
 
-class ShadowTest(JoiningBase):
-  """Over Wi-Fi a ready link while in control proves the large model behind
-  the small one, which keeps driving, and takes over near straight with both
-  models agreeing on curvature."""
+class ShadowBase(JoiningBase):
+  """A ready link over Wi-Fi at 30 km/h, the wheel near straight, in control."""
 
   def setUp(self):
     super().setUp()
-    self.big = FakeSplitModel('big', chestnut=True, client=object())
+    self.big = FakeSplitModel('big', chestnut=True, client=SimpleNamespace(last_output=None))
     small_run = self.small.run
     self.small_curvature = 0.001
 
@@ -1660,6 +1663,12 @@ class ShadowTest(JoiningBase):
 
   def frame(self, enqueued=None):
     return self.s.run({}, {}, {}, enqueued)['from']
+
+
+class ShadowTest(ShadowBase):
+  """Over Wi-Fi a ready link while in control proves the large model behind
+  the small one, which keeps driving, and takes over near straight with both
+  models agreeing on curvature."""
 
   def test_the_small_model_drives_through_the_proof_then_the_large_takes_over(self):
     for _ in range(PROOF):
@@ -1790,6 +1799,46 @@ class ShadowTest(JoiningBase):
     self.s.close()
     self.assertTrue(self.big.closed)
     self.assertIsNone(self.s._shadow)
+
+
+class NothingInControlOverWifiTest(ShadowBase):
+  """Over Wi-Fi a join with nothing in control comes up behind the small
+  model too, and takes over on the frame after its first answer: its first
+  frame driving never waits a round trip on modeld's frame (drive f6)."""
+
+  def setUp(self):
+    super().setUp()
+    self.s.in_control = False
+
+  def test_its_first_frame_is_behind_the_small_model(self):
+    self.assertEqual(self.frame(), 'small')
+    self.assertIsNotNone(self.s._shadow)
+    self.assertEqual(self.big.order, ['prepare', 'send', 'small', 'end'])
+    self.assertEqual(self.big.ends, [True], 'collected without waiting past the hold')
+    self.assertTrue(self.log.has('nothing in control at 30 km/h, the large model proves itself'))
+
+  def test_it_takes_over_on_the_frame_after_its_first_answer(self):
+    self.frame()
+    self.assertEqual(self.frame(), 'big')
+    self.assertIs(self.s._active, self.big)
+    self.assertIsNone(self.s._shadow)
+    self.assertEqual(self.s.handovers, 1)
+    self.assertTrue(self.log.has('takes over with nothing in control, after 1 frames'))
+
+  def test_without_an_answer_it_never_drives(self):
+    self.big.answers = False
+    for _ in range(5):
+      self.assertEqual(self.frame(), 'small')
+    self.assertIsNotNone(self.s._shadow)
+    self.assertNotIn(False, self.big.ends, 'never an end() that waits for its answer')
+
+  def test_no_wheel_or_speed_from_modeld_is_the_plain_swap(self):
+    s = self._make(self.small, self._connect, self._build, over_wifi=True)
+    self.addCleanup(self._close, s)
+    s.in_control = False
+    self._wait_joined(s)
+    self.assertEqual(s.run({}, {}, {})['from'], 'big')
+    self.assertIsNone(s._shadow)
 
 
 class ShadowWindowTest(JoiningBase):

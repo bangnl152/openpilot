@@ -60,12 +60,10 @@ struct SettingsScreen: View {
         } footer: {
           Text("Jetlink has to stay open while you drive.")
         }
+        wiFi
         storage
         help
         about
-        if settings.developer {
-          developer
-        }
       }
       .readableWidth()
       .navigationTitle("Settings")
@@ -93,11 +91,12 @@ struct SettingsScreen: View {
     }
   }
 
-  // MARK: developer
+  // MARK: Wi-Fi
 
   /// Connect over Wi-Fi, and the port a comma on Wi-Fi or bench tools on a Mac
-  /// reach the phone on. Driving over the cable never uses it: the phone dials the comma.
-  private var developer: some View {
+  /// reach the phone on. Always shown in this fork, where the comma drives over
+  /// the phone's hotspot; driving over the cable never uses it.
+  private var wiFi: some View {
     @Bindable var settings = app.settings
     return Section {
       Toggle("Connect over Wi-Fi", isOn: $settings.overWiFi)
@@ -106,7 +105,7 @@ struct SettingsScreen: View {
       }
       Toggle("Compress Frames", isOn: $settings.compressFrames)
     } header: {
-      Text("Developer")
+      Text("Wi-Fi")
     } footer: {
       Text(
         "Connect over Wi-Fi lets a comma with Jetlink set to Wi-Fi, and bench tools on a Mac, reach the phone over Wi-Fi. Use Personal Hotspot with Maximize Compatibility off; the comma dials port 5599. Driving over the cable does not need it. Compress Frames has a comma that can send each frame in about 40% of the bytes, for a few milliseconds of its CPU."

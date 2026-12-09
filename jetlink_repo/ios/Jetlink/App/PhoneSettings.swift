@@ -20,17 +20,17 @@ final class PhoneSettings {
     didSet { defaults.set(developer, forKey: Keys.developer) }
   }
 
-  /// Connect over Wi-Fi, a developer setting: the server listens on `port`
-  /// for a comma with Jetlink set to Wi-Fi, or a bench tool. Off by default,
-  /// since it listens on every network the phone is on.
+  /// Connect over Wi-Fi: the server listens on `port` for a comma with
+  /// Jetlink set to Wi-Fi, or a bench tool. Shown in Settings without the
+  /// developer settings, in this fork. Off by default, since it listens on
+  /// every network the phone is on.
   var overWiFi: Bool {
     didSet { defaults.set(overWiFi, forKey: Keys.overWiFi) }
   }
 
-  /// Does the server listen on `port`? Only with Connect over Wi-Fi on and the
-  /// developer settings shown; otherwise the phone only dials the comma over
-  /// the cable, which is all driving needs.
-  var listening: Bool { developer && overWiFi }
+  /// Does the server listen on `port`? Only with Connect over Wi-Fi on;
+  /// otherwise the phone only dials the comma over the cable.
+  var listening: Bool { overWiFi }
 
   /// Compress Frames: the server offers to take each frame's image
   /// compressed, which a comma that can then does. About 2.5 times fewer

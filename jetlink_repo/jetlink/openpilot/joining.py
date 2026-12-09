@@ -477,9 +477,15 @@ class JoiningModelState:
     and a build per second for the drive."""
     if self._joined is None or self._shadow is not None or self._small_frames < SMALL_WARMUP_FRAMES:
       return
-    shadow = self._in_control
+    # over Wi-Fi it always comes up behind the small model: with nothing in
+    # control too, as its first frame's answer is a full round trip away and
+    # waiting for it on modeld's frame drops camera frames (drive f6)
+    shadow = self._in_control or self._over_wifi
     if shadow and not self._may_shadow():
-      return
+      if self._in_control:
+        return
+      # a modeld that writes no speed or wheel, or one behind: the plain swap
+      shadow = False
     with self._lock:
       joined, self._joined = self._joined, None
       if joined is not None:
@@ -503,8 +509,8 @@ class JoiningModelState:
       self._shadow = big
       self._shadow_frames = 0
       self._shadow_agree = 0
-      self._log.warning("jetlink: in control at %.0f km/h, the large model proves itself behind the small one",
-                        self._v_ego * 3.6)
+      self._log.warning("jetlink: %s at %.0f km/h, the large model proves itself behind the small one",
+                        'in control' if self._in_control else 'nothing in control', self._v_ego * 3.6)
       return
     self._swap_in(big)
 
@@ -533,8 +539,9 @@ class JoiningModelState:
     the proof, a lost link, an unknown speed or modeld falling behind lets it
     go, and the small model drives on as if nothing happened."""
     big = self._shadow
-    if not self._in_control:
-      # nothing to drive for any more: the ordinary swap, the proof carried on
+    if not self._in_control and self._has_output(big):
+      # nothing to drive for: the ordinary swap, the proof carried on, with
+      # an answer to hold so its first frame never waits a round trip
       self._take_over(big, 'with nothing in control')
       return self._run_big(bufs, transforms, inputs, after_enqueue)
     self._small_frames += 1
@@ -571,6 +578,9 @@ class JoiningModelState:
       self._let_shadow_go(BEHIND, big.behind)
       return result
     self._shadow_frames += 1
+    if not self._in_control:
+      # waiting for its first answer, which the next frame takes over with
+      return result
     v = self._v_ego
     gap = curvature_gap_accel(result, big_out, v)
     self._shadow_agree = self._shadow_agree + 1 if gap is not None and gap < SHADOW_AGREE_ACCEL else 0
@@ -584,6 +594,11 @@ class JoiningModelState:
       elif self._shadow_frames > rules.proving + SHADOW_WAIT_FRAMES:
         self._let_shadow_go(BEHIND, 'the wheel was not straight with the models agreeing in time')
     return result
+
+  @staticmethod
+  def _has_output(big) -> bool:
+    """Has the large model an answer it could hold? Its client's last output."""
+    return getattr(getattr(big, 'client', None), 'last_output', None) is not None
 
   def _take_over(self, big, how: str) -> None:
     """The large model behind the small one drives from the next frame, its

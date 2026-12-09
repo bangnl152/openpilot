@@ -180,11 +180,10 @@ Keep **Keep Screen On** enabled. **Keep CPU Awake** can reduce delays between
 frames but uses more power. **Keep GPU Awake** is off by default: on an iPad
 Air (M1) it made frames slower and less steady. Try it if frames run late.
 
-Tap **Version** under **About** seven times to show **Developer** settings: a
-port that bench tools on a Mac can reach the phone on over Wi-Fi. Driving over
-the cable does not use it; the phone dials the comma there. A comma set to
-Wi-Fi drives over it instead: [over the hotspot](wifi-hotspot.md). Tap **Version** seven
-times again to hide it and close the port.
+**Connect over Wi-Fi**, under **Wi-Fi** in Settings, opens a port that bench
+tools on a Mac can reach the phone on over Wi-Fi. Driving over the cable does
+not use it; the phone dials the comma there. A comma set to Wi-Fi drives over
+it instead: [over the hotspot](wifi-hotspot.md). Turn it off to close the port.
 
 </details>
 
