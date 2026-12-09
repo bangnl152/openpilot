@@ -51,7 +51,7 @@ DIAL_TIMEOUT = 1.0
 # (jetlink-root.sh wifi tune)
 TUNE_PERIOD = 30.0
 TUNE_TIMEOUT = 5.0
-TUNE_RTO = '30ms'
+TUNE_RTO = '60ms'
 # how long the load may wait for the early gadget bind; a provisioning run may
 # still be letting go of the endpoints
 PRESENT_TIMEOUT = 5.0

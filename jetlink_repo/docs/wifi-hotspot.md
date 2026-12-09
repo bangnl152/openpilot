@@ -75,9 +75,11 @@ a server); USB and a phone's cable are unchanged.
   package; without it, or with the app's toggle off, frames go plain.
   [Link protocol](link-protocol.md): `Flag.COMPRESSED`.
 - **A short retransmit timeout.** Before each dial, modeld has root give the
-  route to the phone `rto_min 30ms quickack 1` (`jetlink-root.sh wifi tune`).
+  route to the phone `rto_min 60ms quickack 1` (`jetlink-root.sh wifi tune`).
   Linux otherwise resends a lost segment after 200 ms at the least, one lost
-  packet turned into four held frames. Only for a phone on the link itself;
+  packet turned into four held frames. 60 ms rather than 30: the hotspot
+  often holds packets back for tens of ms without losing them, and at 30 ms
+  about half of what was resent had already arrived. Only for a phone on the link itself;
   NetworkManager drops the route when the Wi-Fi reconnects, which drops the
   link too, and the next dial puts it back.
 - **No queue behind a stall.** A frame the comma can hold is not sent while

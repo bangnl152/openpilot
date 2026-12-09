@@ -721,7 +721,10 @@ cmd_boot() {
 # before each dial (link.Link._tune). Only for a HOST on the link itself (no
 # gateway between, so the route cannot send it anywhere new); NetworkManager
 # drops it when the Wi-Fi reconnects, and a reboot clears it. Safe to repeat.
-WIFI_RTO_MIN=${JETLINK_WIFI_RTO_MIN:-30ms}
+# 60 ms, not 30: on route fc (2026-12-09) the hotspot held packets back for
+# tens of ms without losing them, and half of what a 30 ms RTO resent the
+# phone had already got (189 DSACKs for 401 resends, 20 of 27 RTOs undone)
+WIFI_RTO_MIN=${JETLINK_WIFI_RTO_MIN:-60ms}
 IP=${JETLINK_IP:-ip}
 
 cmd_wifi() {
@@ -746,7 +749,9 @@ cmd_wifi() {
   # and harmless to the comma's other connections; a reboot resets it
   [[ "$(sysctl_read net.ipv4.tcp_slow_start_after_idle)" == 0 ]] ||
     sysctl_write net.ipv4.tcp_slow_start_after_idle 0 || true
-  "$IP" -4 route show "$host/32" dev "$dev" 2>/dev/null | grep -q "rto_min" && return 0
+  # set already, and to this rto_min (an older one is replaced)
+  "$IP" -4 route show "$host/32" dev "$dev" 2>/dev/null |
+    grep -Eq "rto_min( lock)? $WIFI_RTO_MIN( |\$)" && return 0
   if ! "$IP" -4 route replace "$host/32" dev "$dev" rto_min "$WIFI_RTO_MIN" quickack 1; then
     echo "jetlink: wifi tune: could not set the route to $host on $dev" >&2
     exit 1
