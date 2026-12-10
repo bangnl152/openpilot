@@ -364,7 +364,7 @@ class TestTransport(OpenpilotTest):
 
   def test_wifi_names_the_phone_it_dials_whatever_the_records_say(self):
     gadget.note_link('cable', '192.168.60.3')
-    self.assertEqual(status.link_transport('wifi'), 'Wi-Fi (172.20.10.1:5599)')
+    self.assertEqual(status.link_transport('wifi'), 'Wi-Fi (auto)')
 
   def test_it_never_raises(self):
     with mock.patch.object(gadget, 'link_kind', side_effect=OSError('gone')):

@@ -45,6 +45,14 @@ private val notes = listOf(
     "Jetlink keeps running with the screen off while its notification shows.",
 )
 
+private val wifiSteps = listOf(
+    "Phone's hotspot: turn it on at 5 GHz, with Turn off automatically off. Or a car's router: put the phone and the comma on its 5 GHz network, client isolation off.",
+    "Put the comma on that network.",
+    "In Settings, under Wi-Fi, turn on Connect over Wi-Fi and Allow Running in Background.",
+    "On the comma, set Jetlink to Wi-Fi in Settings, offroad. It finds the phone on its own, on the hotspot or the router.",
+    "Keep the screen on and wait for Connected.",
+)
+
 /** How the comma and the phone meet, in a few steps for a reader standing at the car. */
 @Composable
 fun ConnectHelpScreen(back: () -> Unit) {
@@ -66,6 +74,15 @@ fun ConnectHelpScreen(back: () -> Unit) {
                 footer = { FormFooter("Or use a USB-C OTG adapter instead of the hub. The phone then does not charge.") },
             ) {
                 steps.forEachIndexed { index, step ->
+                    if (index > 0) RowDivider()
+                    Step(index + 1, step)
+                }
+            }
+            FormSection(
+                "Over Wi-Fi",
+                footer = { FormFooter("Less steady than a cable: a frame late on the network holds the last plan, and a long stall hands the drive back to the small model.") },
+            ) {
+                wifiSteps.forEachIndexed { index, step ->
                     if (index > 0) RowDivider()
                     Step(index + 1, step)
                 }

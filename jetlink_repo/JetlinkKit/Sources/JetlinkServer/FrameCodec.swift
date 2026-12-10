@@ -73,15 +73,18 @@ final class FrameDecoder {
       contexts.append(context)
     }
 
-    let contexts = self.contexts
     for i in 0..<n { failures[i] = nil }
-    // Each iteration writes only its own chunk of `out` and its own slot of `failures`.
+    // Each iteration writes only its own chunk of `out` and its own slot of
+    // `failures`, with its own context. Off Darwin, concurrentPerform's
+    // closure is @Sendable, hence nonisolated(unsafe) for what it captures.
+    nonisolated(unsafe) let contexts = self.contexts
+    nonisolated(unsafe) let source = base
     nonisolated(unsafe) let out = out
     nonisolated(unsafe) let failed = failures
     nonisolated(unsafe) let starts = offsets
     DispatchQueue.concurrentPerform(iterations: n) { i in
       let dst = out + i * each
-      let got = ZSTD_decompressDCtx(contexts[i], dst, each, base + starts[i], starts[i + 1] - starts[i])
+      let got = ZSTD_decompressDCtx(contexts[i], dst, each, source + starts[i], starts[i + 1] - starts[i])
       if ZSTD_isError(got) != 0 {
         failed[i] = .zstd(chunk: i, String(cString: ZSTD_getErrorName(got)))
         return

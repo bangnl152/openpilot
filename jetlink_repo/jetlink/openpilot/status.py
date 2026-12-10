@@ -170,7 +170,8 @@ def link_transport(mode: str | None = None, live: dict | None = None) -> str:
   if mode == 'wifi':
     from jetlink.openpilot.settings import dial_configured
     try:
-      return f"Wi-Fi ({dial_configured() or '{}:{}'.format(*WIFI_DIAL)})"
+      # no dial file: the phone is found by its beacons or as the hotspot's gateway
+      return f"Wi-Fi ({dial_configured() or 'auto'})"
     except Exception:
       return "Wi-Fi ({}:{})".format(*WIFI_DIAL)
   try:

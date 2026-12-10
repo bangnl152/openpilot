@@ -50,8 +50,9 @@ that ships a prebuilt params library must rebuild it.
 
 `JetlinkLink` is the setting: 0 off, 1 USB (a Jetson, PC, Mac or Android
 phone), 2 iOS (an iPhone or iPad), 3 Wi-Fi (an iPhone's hotspot, for testing:
-set over SSH, never offered in the panels; modeld dials 172.20.10.1:5599, or
-the server `/data/jetlink_tcp_server` names, and the USB port is left alone;
+set over SSH, never offered in the panels; modeld finds the phone by its
+beacons or as the hotspot's gateway, falling back to 172.20.10.1:5599, or
+dials the server `/data/jetlink_tcp_server` names, and the USB port is left alone;
 see [wifi-hotspot](wifi-hotspot.md)). `JetlinkSpec` must survive a reboot, or
 every drive rebuilds the model for minutes. These names are `Stock.KEYS`; a
 fork that names them differently sets its own `KEYS` in the adapter.

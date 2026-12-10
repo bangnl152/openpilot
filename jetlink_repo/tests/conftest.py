@@ -53,3 +53,8 @@ def no_dial_file(monkeypatch, tmp_path_factory):
   monkeypatch.setattr(settings, 'DIAL_FILE', d / 'jetlink_tcp_server')
   monkeypatch.setattr(settings, 'PIPELINE_FILE', d / 'jetlink_pipeline')
   monkeypatch.setattr(settings, 'PIPELINE_OFF_FILE', d / 'jetlink_pipeline_off')
+  # no beacons and no hotspot gateway unless a test says so: never the
+  # machine's own network, nor a wait for beacons that cannot come
+  from jetlink.openpilot import discovery
+  monkeypatch.setattr(discovery, 'find', lambda ident=None, wait=0.0: None)
+  monkeypatch.setattr(settings, 'AUTO_IFACE', 'jetlink-test-no-such-iface')
