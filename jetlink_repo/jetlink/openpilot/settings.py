@@ -38,9 +38,13 @@ from jetlink.openpilot.interface import MODES, PORT_MODES, WIFI_DIAL, Keys
 # after an update. Absent or empty is the setting as it reads.
 DIAL_FILE = Path('/data/jetlink_tcp_server')
 DIAL_PORT = WIFI_DIAL[1]
-# Present: over Wi-Fi each frame publishes the previous frame's answer
-# (model_state.PIPELINE_SHIFT). Read when a large model is built
+# Over Wi-Fi each frame publishes the previous frame's answer
+# (model_state.PIPELINE_SHIFT): on by default, as every drive over a hotspot
+# has run since it proved itself, so a comma set to Wi-Fi from its panel needs
+# no SSH. PIPELINE_OFF_FILE present turns it off; PIPELINE_FILE, the old way
+# to turn it on, changes nothing now. Read when a large model is built
 PIPELINE_FILE = Path('/data/jetlink_pipeline')
+PIPELINE_OFF_FILE = Path('/data/jetlink_pipeline_off')
 # the kernel's IPv4 routing table, where an interface's default gateway is
 ROUTE_FILE = Path('/proc/net/route')
 
@@ -137,11 +141,11 @@ def dial_configured() -> str | None:
 
 
 def pipelined() -> bool:
-  """Whether PIPELINE_FILE is there."""
+  """Pipelined over Wi-Fi unless PIPELINE_OFF_FILE is there."""
   try:
-    return PIPELINE_FILE.exists()
+    return not PIPELINE_OFF_FILE.exists()
   except OSError:
-    return False
+    return True
 
 
 def _gateway(iface: str) -> str | None:

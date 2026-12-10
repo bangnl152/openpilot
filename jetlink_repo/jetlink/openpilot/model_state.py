@@ -66,7 +66,7 @@ PROVING_FRAMES = 20
 # single slow frame later is the comma's own stall, a warp or a send, which
 # handing back would not fix; only held frames say the host is behind
 SETTLING_FRAMES = 3
-# Pipelined (settings.PIPELINE_FILE, over Wi-Fi only): every frame publishes
+# Pipelined (over Wi-Fi only, unless settings.PIPELINE_OFF_FILE): every frame publishes
 # the previous frame's answer rather than racing its own against HOLD_FRAME,
 # so a reply has a frame and a hold (about 87 ms from its send) instead of
 # about 37. Each frame asks the model for its action this much later

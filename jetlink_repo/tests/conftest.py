@@ -49,4 +49,7 @@ def no_dial_file(monkeypatch, tmp_path_factory):
   """The Wi-Fi dial file (settings.DIAL_FILE) is one in a fresh directory,
   absent until a test writes it: never a machine's own /data."""
   from jetlink.openpilot import settings
-  monkeypatch.setattr(settings, 'DIAL_FILE', tmp_path_factory.mktemp('dial') / 'jetlink_tcp_server')
+  d = tmp_path_factory.mktemp('dial')
+  monkeypatch.setattr(settings, 'DIAL_FILE', d / 'jetlink_tcp_server')
+  monkeypatch.setattr(settings, 'PIPELINE_FILE', d / 'jetlink_pipeline')
+  monkeypatch.setattr(settings, 'PIPELINE_OFF_FILE', d / 'jetlink_pipeline_off')

@@ -90,3 +90,19 @@ def test_a_dial_tunes_the_route_first_and_not_every_time():
         made.open()
   assert calls == [('wifi', 'tune', '192.168.61.2')]
   assert dial.call_args.args[:2] == ('192.168.61.2', 5599)
+
+
+def test_pipelined_over_wifi_by_default():
+  assert settings.pipelined()
+
+
+def test_the_off_file_turns_pipelining_off():
+  settings.PIPELINE_OFF_FILE.write_text('')
+  assert not settings.pipelined()
+
+
+def test_the_old_on_file_changes_nothing():
+  settings.PIPELINE_FILE.write_text('')
+  assert settings.pipelined()
+  settings.PIPELINE_OFF_FILE.write_text('')
+  assert not settings.pipelined()
