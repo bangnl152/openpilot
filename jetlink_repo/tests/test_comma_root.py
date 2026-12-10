@@ -311,48 +311,46 @@ def test_wifi_tune_keeps_the_window_between_frames(tmp_path):
   assert key.read_text().strip() == '0'
 
 
-def fake_iw(tmp_path: Path, state: str) -> Path:
-  """An iw(8) whose power save is `state`, and records every call."""
-  calls = tmp_path / 'iw-calls'
-  iw = tmp_path / 'iw'
-  iw.write_text(f"""#!/usr/bin/env bash
-echo "$*" >> {calls}
-case "$*" in
-  *"get power_save"*) echo "Power save: {state}" ;;
-esac
-""")
-  iw.chmod(0o755)
-  return iw
+def fake_wifi_ps(tmp_path: Path, fails: bool = False) -> Path:
+  """A wifi_ps.py that records its arguments."""
+  calls = tmp_path / 'ps-calls'
+  ps = tmp_path / 'wifi_ps.py'
+  ps.write_text(f"import sys\nopen({str(calls)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\nsys.exit({int(fails)})\n")
+  return ps
 
 
-def iw_calls(tmp_path: Path) -> list[str]:
-  path = tmp_path / 'iw-calls'
+def ps_calls(tmp_path: Path) -> list[str]:
+  path = tmp_path / 'ps-calls'
   return path.read_text().splitlines() if path.exists() else []
 
 
 def test_wifi_tune_turns_power_save_off(tmp_path):
   ip = fake_ip(tmp_path, '172.20.10.1 dev wlan0 src 172.20.10.4')
-  iw = fake_iw(tmp_path, 'on')
-  assert run_script(tmp_path, 'wifi', 'tune', '172.20.10.1', ip=ip, iw=iw).returncode == 0
-  assert 'dev wlan0 set power_save off' in iw_calls(tmp_path)
+  assert run_script(tmp_path, 'wifi', 'tune', '172.20.10.1', ip=ip, wifi_ps=fake_wifi_ps(tmp_path)).returncode == 0
+  assert ps_calls(tmp_path) == ['wlan0 off']
 
 
 def test_wifi_tune_turns_power_save_off_even_with_the_route_set(tmp_path):
-  # NetworkManager can turn it back on without touching the route
+  # a read is not trusted, and NetworkManager can turn it back on without touching the route
   ip = fake_ip(tmp_path, '172.20.10.1 dev wlan0 src 172.20.10.4', shown='172.20.10.1 dev wlan0 scope link rto_min lock 60ms quickack 1')
-  iw = fake_iw(tmp_path, 'on')
-  assert run_script(tmp_path, 'wifi', 'tune', '172.20.10.1', ip=ip, iw=iw).returncode == 0
-  assert 'dev wlan0 set power_save off' in iw_calls(tmp_path)
+  assert run_script(tmp_path, 'wifi', 'tune', '172.20.10.1', ip=ip, wifi_ps=fake_wifi_ps(tmp_path)).returncode == 0
+  assert ps_calls(tmp_path) == ['wlan0 off']
 
 
-def test_wifi_tune_leaves_power_save_off_alone(tmp_path):
+def test_wifi_tune_goes_on_when_power_save_cannot_be_set(tmp_path):
   ip = fake_ip(tmp_path, '172.20.10.1 dev wlan0 src 172.20.10.4')
-  iw = fake_iw(tmp_path, 'off')
-  assert run_script(tmp_path, 'wifi', 'tune', '172.20.10.1', ip=ip, iw=iw).returncode == 0
-  assert not any('set' in call for call in iw_calls(tmp_path))
+  r = run_script(tmp_path, 'wifi', 'tune', '172.20.10.1', ip=ip, wifi_ps=fake_wifi_ps(tmp_path, fails=True))
+  assert r.returncode == 0 and 'power save' in r.stderr
+  assert ip_calls(tmp_path)[-1] == '-4 route replace 172.20.10.1/32 dev wlan0 rto_min 60ms quickack 1'
 
 
-def test_wifi_tune_without_iw_still_tunes_the_route(tmp_path):
+def test_wifi_tune_leaves_power_save_alone_for_a_host_off_the_link(tmp_path):
+  ip = fake_ip(tmp_path, '10.0.0.9 via 192.168.1.1 dev wlan0 src 192.168.1.20')
+  assert run_script(tmp_path, 'wifi', 'tune', '10.0.0.9', ip=ip, wifi_ps=fake_wifi_ps(tmp_path)).returncode == 0
+  assert ps_calls(tmp_path) == []
+
+
+def test_wifi_tune_without_the_power_save_helper_still_tunes_the_route(tmp_path):
   ip = fake_ip(tmp_path, '172.20.10.1 dev wlan0 src 172.20.10.4')
   r = run_script(tmp_path, 'wifi', 'tune', '172.20.10.1', ip=ip)
   assert r.returncode == 0

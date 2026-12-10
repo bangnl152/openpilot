@@ -11,6 +11,7 @@ directory.
 from __future__ import annotations
 
 import os
+import sys
 import re
 import subprocess
 from pathlib import Path
@@ -102,7 +103,7 @@ def cable_netdev(tmp: Path, name: str = 'usb1') -> Path:
 
 
 def run_script(tmp: Path, *args: str, timeout: float | None = None, iptables: Path | None = None,
-               script: Path | None = None, ip: Path | None = None, iw: Path | None = None) -> subprocess.CompletedProcess:
+               script: Path | None = None, ip: Path | None = None, wifi_ps: Path | None = None) -> subprocess.CompletedProcess:
   """jetlink-root.sh *args (or `script`), as the user running the tests, on the fakes under `tmp`."""
   env = {
     **os.environ,
@@ -120,7 +121,8 @@ def run_script(tmp: Path, *args: str, timeout: float | None = None, iptables: Pa
     # nothing on this machine's tables: a fake, or a name nothing answers to
     'JETLINK_IPTABLES': str(iptables or tmp / 'no-iptables'),
     'JETLINK_IP': str(ip or tmp / 'no-ip'),
-    'JETLINK_IW': str(iw or tmp / 'no-iw'),
+    'JETLINK_WIFI_PS': str(wifi_ps or tmp / 'no-wifi-ps'),
+    'JETLINK_PYTHON': sys.executable,
     'JETLINK_DIAL_FILE': str(tmp / 'jetlink_tcp_server'),
   }
   return subprocess.run(['bash', str(script or root.SCRIPT), *args], env=env, capture_output=True, text=True, timeout=timeout)

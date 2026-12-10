@@ -83,7 +83,10 @@ a server); USB and a phone's cable are unchanged.
   NetworkManager drops the route when the Wi-Fi reconnects, which drops the
   link too, and the next dial puts it back.
 - **Wi-Fi power save off.** The same tune turns the comma's radio's power
-  save off (`iw dev wlan0 set power_save off`) on every dial. Asleep, the
+  save off on every dial, over nl80211 (`jetlink/comma/wifi_ps.py`: the comma
+  has no `iw`). Set, never trusted from a read: the comma read off under
+  NetworkManager's `powersave = disable` while pings to it ran 63-72 ms on
+  average, 15-18 ms once set off. Asleep, the
   radio left the phone holding its ACKs and replies for tens of ms and more:
   TCP then resent what the phone already had (route fc: 189 DSACKs for 401
   resends). A reboot, or NetworkManager on a reconnect, may turn it back on;
