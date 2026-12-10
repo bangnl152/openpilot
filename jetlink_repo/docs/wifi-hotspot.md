@@ -82,6 +82,12 @@ a server); USB and a phone's cable are unchanged.
   about half of what was resent had already arrived. Only for a phone on the link itself;
   NetworkManager drops the route when the Wi-Fi reconnects, which drops the
   link too, and the next dial puts it back.
+- **Wi-Fi power save off.** The same tune turns the comma's radio's power
+  save off (`iw dev wlan0 set power_save off`) on every dial. Asleep, the
+  radio left the phone holding its ACKs and replies for tens of ms and more:
+  TCP then resent what the phone already had (route fc: 189 DSACKs for 401
+  resends). A reboot, or NetworkManager on a reconnect, may turn it back on;
+  the next dial turns it off again.
 - **No queue behind a stall.** A frame the comma can hold is not sent while
   two are unanswered (`TcpTransport.max_in_flight`): a stall otherwise filled
   the socket with frames the phone then ran in turn, every one late.

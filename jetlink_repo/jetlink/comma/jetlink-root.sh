@@ -726,6 +726,22 @@ cmd_boot() {
 # phone had already got (189 DSACKs for 401 resends, 20 of 27 RTOs undone)
 WIFI_RTO_MIN=${JETLINK_WIFI_RTO_MIN:-60ms}
 IP=${JETLINK_IP:-ip}
+IW=${JETLINK_IW:-iw}
+
+# Wi-Fi power save off on DEV while it carries the link: asleep, the radio
+# leaves the phone holding its ACKs and replies until the next beacon, tens
+# of ms and more, and TCP resends what the phone already had (route fc: 189
+# DSACKs for 401 resends, stalls of 150-190 ms with almost nothing lost).
+# Only the comma's own radio, a little more power from the car; NetworkManager
+# may turn it back on when the Wi-Fi reconnects, and the next dial turns it
+# off again. Never fails the tune: a comma without iw keeps the link as before
+wifi_power_save_off() {
+  local dev=$1
+  "$IW" dev "$dev" get power_save 2>/dev/null | grep -qi "power save: off" && return 0
+  "$IW" dev "$dev" set power_save off 2>/dev/null ||
+    echo "jetlink: wifi tune: could not turn power save off on $dev" >&2
+  return 0
+}
 
 cmd_wifi() {
   [[ "${1:-}" == tune && $# -eq 2 ]] || usage
@@ -749,6 +765,7 @@ cmd_wifi() {
   # and harmless to the comma's other connections; a reboot resets it
   [[ "$(sysctl_read net.ipv4.tcp_slow_start_after_idle)" == 0 ]] ||
     sysctl_write net.ipv4.tcp_slow_start_after_idle 0 || true
+  wifi_power_save_off "$dev"
   # set already, and to this rto_min (an older one is replaced)
   "$IP" -4 route show "$host/32" dev "$dev" 2>/dev/null |
     grep -Eq "rto_min( lock)? $WIFI_RTO_MIN( |\$)" && return 0

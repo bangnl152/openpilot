@@ -311,6 +311,54 @@ def test_wifi_tune_keeps_the_window_between_frames(tmp_path):
   assert key.read_text().strip() == '0'
 
 
+def fake_iw(tmp_path: Path, state: str) -> Path:
+  """An iw(8) whose power save is `state`, and records every call."""
+  calls = tmp_path / 'iw-calls'
+  iw = tmp_path / 'iw'
+  iw.write_text(f"""#!/usr/bin/env bash
+echo "$*" >> {calls}
+case "$*" in
+  *"get power_save"*) echo "Power save: {state}" ;;
+esac
+""")
+  iw.chmod(0o755)
+  return iw
+
+
+def iw_calls(tmp_path: Path) -> list[str]:
+  path = tmp_path / 'iw-calls'
+  return path.read_text().splitlines() if path.exists() else []
+
+
+def test_wifi_tune_turns_power_save_off(tmp_path):
+  ip = fake_ip(tmp_path, '172.20.10.1 dev wlan0 src 172.20.10.4')
+  iw = fake_iw(tmp_path, 'on')
+  assert run_script(tmp_path, 'wifi', 'tune', '172.20.10.1', ip=ip, iw=iw).returncode == 0
+  assert 'dev wlan0 set power_save off' in iw_calls(tmp_path)
+
+
+def test_wifi_tune_turns_power_save_off_even_with_the_route_set(tmp_path):
+  # NetworkManager can turn it back on without touching the route
+  ip = fake_ip(tmp_path, '172.20.10.1 dev wlan0 src 172.20.10.4', shown='172.20.10.1 dev wlan0 scope link rto_min lock 60ms quickack 1')
+  iw = fake_iw(tmp_path, 'on')
+  assert run_script(tmp_path, 'wifi', 'tune', '172.20.10.1', ip=ip, iw=iw).returncode == 0
+  assert 'dev wlan0 set power_save off' in iw_calls(tmp_path)
+
+
+def test_wifi_tune_leaves_power_save_off_alone(tmp_path):
+  ip = fake_ip(tmp_path, '172.20.10.1 dev wlan0 src 172.20.10.4')
+  iw = fake_iw(tmp_path, 'off')
+  assert run_script(tmp_path, 'wifi', 'tune', '172.20.10.1', ip=ip, iw=iw).returncode == 0
+  assert not any('set' in call for call in iw_calls(tmp_path))
+
+
+def test_wifi_tune_without_iw_still_tunes_the_route(tmp_path):
+  ip = fake_ip(tmp_path, '172.20.10.1 dev wlan0 src 172.20.10.4')
+  r = run_script(tmp_path, 'wifi', 'tune', '172.20.10.1', ip=ip)
+  assert r.returncode == 0
+  assert ip_calls(tmp_path)[-1] == '-4 route replace 172.20.10.1/32 dev wlan0 rto_min 60ms quickack 1'
+
+
 def test_wifi_tune_is_once(tmp_path):
   ip = fake_ip(tmp_path, '172.20.10.1 dev wlan0 src 172.20.10.4', shown='172.20.10.1 dev wlan0 scope link rto_min lock 60ms quickack 1')
   assert run_script(tmp_path, 'wifi', 'tune', '172.20.10.1', ip=ip).returncode == 0
