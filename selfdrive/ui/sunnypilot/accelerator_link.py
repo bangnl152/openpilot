@@ -17,7 +17,7 @@ from openpilot.system.ui.lib.multilang import tr
 
 LINK_MODES = MODES
 LINK_PARAM = KEYS.link
-LINK_MODE_TITLES = {"off": "Off", "usb": "USB", "ios": "iOS"}
+LINK_MODE_TITLES = {"off": "Off", "usb": "USB", "ios": "iOS", "wifi": "Wi-Fi"}
 
 
 def link_mode() -> str:

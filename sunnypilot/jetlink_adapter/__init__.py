@@ -39,8 +39,9 @@ API = 4
 OWNER = 'jetlinkd'
 
 # the Jetlink setting, stored as an index into jetlink.openpilot.MODES. The
-# panels offer these; 3, Wi-Fi to an iPhone's hotspot, is set over SSH
-MODES = ('off', 'usb', 'ios')
+# panels offer all four: 3, Wi-Fi, dials an iPhone's hotspot (172.20.10.1)
+# with no SSH; /data/jetlink_tcp_server still names another server
+MODES = ('off', 'usb', 'ios', 'wifi')
 
 # the params jetlink reads and writes, all declared in params_keys.h. big_model
 # and catalog are the model manager's big-model slot and catalog
