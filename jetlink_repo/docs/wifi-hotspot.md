@@ -33,10 +33,15 @@ printf 3 > /data/params/d/JetlinkLink
 ```
 
 The comma must be on the phone's hotspot (Settings > Network on the comma, or
-`nmcli`). modeld dials `172.20.10.1:5599`, which an iPhone's hotspot always
-is. Somewhere else (another phone's hotspot, or a LAN with static addresses,
-the fallback when a hotspot cannot keep up), name it in
-`/data/jetlink_tcp_server`, one line:
+`nmcli`). With no dial file modeld finds the phone itself: the newest beacon
+an Android phone's app sends on the comma's network (UDP 5598, see
+[the Android app](android-app.md#over-wi-fi)), else the gateway on `wlan0`,
+which is the phone on its own hotspot (an iPhone's is always
+`172.20.10.1:5599`), else `172.20.10.1:5599`. An iPhone sends no beacons
+(sending broadcasts takes an entitlement Apple grants on request), so on a
+network where it is not the gateway, a car's router, name it in
+`/data/jetlink_tcp_server`, one line, as for a LAN with static addresses (the
+fallback when a hotspot cannot keep up):
 
 ```sh
 echo wlan0 > /data/jetlink_tcp_server          # the default gateway on wlan0

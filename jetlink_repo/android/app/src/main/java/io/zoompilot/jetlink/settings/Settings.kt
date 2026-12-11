@@ -129,11 +129,37 @@ data class SettingsValues(
      * emulator, with no USB host, starts with it on.
      */
     val developer: Boolean = false,
-)
+    /**
+     * Connect over Wi-Fi: the server listens on [port] for a comma with
+     * Jetlink set to Wi-Fi, on the phone's own hotspot or on a Wi-Fi network
+     * both are on (a car's router). Off by default, since it listens on every
+     * network the phone is on.
+     */
+    val overWifi: Boolean = false,
+    /**
+     * Compress Frames: the server offers to take each frame's image
+     * compressed (zstd-hdelta), which a comma that can then does: about 2.5
+     * times fewer bytes on the link for a few ms of the comma's CPU a frame.
+     * Plain frames are taken either way.
+     */
+    val compressFrames: Boolean = true,
+) {
+    /** Does the server listen on [port]? Over Wi-Fi, or for bench tools with [developer] on. */
+    val listening: Boolean get() = overWifi || developer
+}
 
 class Settings(context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE).also(::migrate)
     private val state = MutableStateFlow(read())
+
+    /**
+     * This install's id, made once: the phone's beacons carry it, and a comma
+     * whose dial file says `auto:<id>` dials this phone and no other.
+     */
+    val phoneId: String by lazy {
+        prefs.getString(PHONE_ID, null)?.takeIf { it.matches(PHONE_ID_FORMAT) }
+            ?: newPhoneId().also { prefs.edit().putString(PHONE_ID, it).apply() }
+    }
     val values: StateFlow<SettingsValues> = state.asStateFlow()
 
     fun update(change: (SettingsValues) -> SettingsValues) {
@@ -145,6 +171,8 @@ class Settings(context: Context) {
             .putBoolean(KEEP_CPU_AWAKE, next.keepCpuAwake)
             .putBoolean(KEEP_SCREEN_ON, next.keepScreenOn)
             .putBoolean(DEVELOPER, next.developer)
+            .putBoolean(OVER_WIFI, next.overWifi)
+            .putBoolean(COMPRESS_FRAMES, next.compressFrames)
             .apply()
         state.value = next
     }
@@ -162,6 +190,8 @@ class Settings(context: Context) {
             keepCpuAwake = prefs.getBoolean(KEEP_CPU_AWAKE, defaults.keepCpuAwake),
             keepScreenOn = prefs.getBoolean(KEEP_SCREEN_ON, defaults.keepScreenOn),
             developer = prefs.getBoolean(DEVELOPER, Chip.isEmulator),
+            overWifi = prefs.getBoolean(OVER_WIFI, defaults.overWifi),
+            compressFrames = prefs.getBoolean(COMPRESS_FRAMES, defaults.compressFrames),
         )
     }
 
@@ -173,6 +203,14 @@ class Settings(context: Context) {
         private const val KEEP_CPU_AWAKE = "keepCpuAwake"
         private const val KEEP_SCREEN_ON = "keepScreenOn"
         private const val DEVELOPER = "developer"
+        private const val OVER_WIFI = "overWiFi"
+        private const val COMPRESS_FRAMES = "compressFrames"
+        private const val PHONE_ID = "phoneId"
+        private val PHONE_ID_FORMAT = Regex("[0-9a-f]{8}")
+
+        /** Eight hex digits: short enough to read, plenty for one car. */
+        fun newPhoneId(random: java.util.Random = java.security.SecureRandom()): String =
+            "%08x".format(random.nextInt().toLong() and 0xffffffffL)
 
         /** Settings from before Automatic are version 1. */
         private const val CURRENT = 2

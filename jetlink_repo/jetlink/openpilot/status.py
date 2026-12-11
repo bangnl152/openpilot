@@ -127,6 +127,11 @@ class Progress:
 # stopped cleanly, or one too old to write it) each reader reads the gadget's
 # files itself, as below.
 
+# Over Wi-Fi there is no gadget, so no owner can see the phone: it is there
+# while a live modeld's link to it is up, its join built or driving. Offroad,
+# with no modeld, it is not (nothing dials it then)
+WIFI_LINKED = ('ready', 'running')
+
 # the offroad alert for a link that is on while nobody holds the gadget: the
 # owner's heartbeat stopped. manager starts it again, and its crash-loop
 # backoff says so in its record's error while it waits
@@ -170,7 +175,8 @@ def link_transport(mode: str | None = None, live: dict | None = None) -> str:
   if mode == 'wifi':
     from jetlink.openpilot.settings import dial_configured
     try:
-      return f"Wi-Fi ({dial_configured() or '{}:{}'.format(*WIFI_DIAL)})"
+      # no dial file: the phone is found by its beacons or as the hotspot's gateway
+      return f"Wi-Fi ({dial_configured() or 'auto'})"
     except Exception:
       return "Wi-Fi ({}:{})".format(*WIFI_DIAL)
   try:
@@ -286,7 +292,8 @@ class Status(NamedTuple):
   enabled: bool                 # the setting is on and no chestnut is fitted
   mode: str                     # the Jetlink setting, one of MODES
   transport: str                # 'USB', or 'iOS over USB (<peer>)'
-  present: bool                 # a host is on the gadget now, or asleep and known to be there
+  present: bool                 # a host is on the gadget now, or asleep and known to be there;
+                                # over Wi-Fi, a live modeld's link to the phone is up (WIFI_LINKED)
   port: str | None              # 'host' or 'empty' off the CC pin; None where the kernel does not say
   ready: bool                   # the picked model's engine is built (records only, no link IO)
   reason: str | None            # why an enabled link cannot run: the offroad alert's text
@@ -425,7 +432,8 @@ def read(parts, mode: str) -> Status:
     enabled=enabled,
     mode=mode,
     transport=link_transport(mode, live),
-    present=bool(live.get('present')) if live is not None else parts.presence.present(),
+    present=(live_model.active or live_model.state in WIFI_LINKED) if mode == 'wifi'
+    else bool(live.get('present')) if live is not None else parts.presence.present(),
     port=usb_port(),
     ready=ready,
     reason=reason,

@@ -348,6 +348,40 @@ class TestTheOwnersRecord(OpenpilotTest):
     self.assertEqual((s.present, s.transport, s.reason), (True, 'iOS over USB (192.168.60.3)', None))
 
 
+class TestWifiPresence(OpenpilotTest):
+  """Over Wi-Fi no gadget can see the phone: it is there while modeld's link
+  to it is up, whatever the owner's record or the USB port say."""
+
+  def setUp(self):
+    super().setUp()
+    self.op.set_mode('wifi')
+    self.patch(self.parts.warps, 'built', return_value=True)
+    # the port and an old owner record say nothing about a phone on Wi-Fi
+    self.patch(gadget, 'host_attached', return_value=True)
+    gadget.write_record(gadget.STATUS, {'pid': 1, 'at': time.monotonic(), 'mode': 'wifi', 'link': None, 'peer': None,
+                                        'error': None, 'net': None, 'dormant': False, 'udc': None, 'speed': None,
+                                        'present': False, 'worker': False})
+
+  def present(self, state, active=False) -> bool:
+    with mock.patch.object(status, 'runtime', return_value=status.Runtime(state, active, None, None)):
+      return self.jl.status().present
+
+  def test_the_phone_is_there_while_the_link_is_up(self):
+    self.assertTrue(self.present('ready'))
+    self.assertTrue(self.present('running', active=True))
+    self.assertTrue(self.present('running'))
+
+  def test_not_while_it_joins_or_with_no_modeld(self):
+    self.assertFalse(self.present('joining'))
+    self.assertFalse(self.present('retrying'))
+    self.assertFalse(self.present(None))
+
+  def test_usb_still_reads_the_owner(self):
+    self.op.set_mode('usb')
+    with mock.patch.object(status, 'runtime', return_value=status.Runtime('ready', False, None, None)):
+      self.assertFalse(self.jl.status().present)
+
+
 class TestTransport(OpenpilotTest):
   def setUp(self):
     super().setUp()
@@ -364,7 +398,7 @@ class TestTransport(OpenpilotTest):
 
   def test_wifi_names_the_phone_it_dials_whatever_the_records_say(self):
     gadget.note_link('cable', '192.168.60.3')
-    self.assertEqual(status.link_transport('wifi'), 'Wi-Fi (172.20.10.1:5599)')
+    self.assertEqual(status.link_transport('wifi'), 'Wi-Fi (auto)')
 
   def test_it_never_raises(self):
     with mock.patch.object(gadget, 'link_kind', side_effect=OSError('gone')):

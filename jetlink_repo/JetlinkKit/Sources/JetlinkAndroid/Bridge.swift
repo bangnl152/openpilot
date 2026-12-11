@@ -65,7 +65,7 @@
   /// `config` is JSON: cache (a directory), backend ("ort", the default, or
   /// "litert") and its device ("htp", "htp-whole", "gpu", "cpu" for
   /// onnxruntime; "gpu", "cpu", "npu" for LiteRT), keep_alive, keep_cpu_warm,
-  /// listen, port, usb, preload, chip (Build.SOC_MODEL), firmware
+  /// listen, compress_frames, port, usb, preload, chip (Build.SOC_MODEL), firmware
   /// (Build.FINGERPRINT) and native_library_dir. Returns nil, or why the
   /// server could not start.
   @_cdecl("Java_io_zoompilot_jetlink_server_Native_start")
@@ -190,7 +190,10 @@
       let server: EmbeddedServer
       do {
         server = try EmbeddedServer(
-          configuration: configuration, backend: backend, gadget: gadget, hooks: ServerHooks(thermal: { Host.shared.thermal }))
+          configuration: configuration, backend: backend, gadget: gadget, hooks: ServerHooks(
+            thermal: { Host.shared.thermal },
+            // offer the comma compressed frames (FrameDecoder.codec) unless turned off
+            compressedFrames: (config["compress_frames"] as? Bool) ?? true))
         state.reset()
         let events = server.events
         let state = self.state

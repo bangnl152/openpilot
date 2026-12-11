@@ -11,6 +11,9 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.util.Log
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -35,12 +38,14 @@ import kotlinx.coroutines.withContext
  * Runs the server while Jetlink is on: a foreground service of the
  * connectedDevice type, so it keeps serving the comma with the screen off
  * and the app in the background, for a whole drive. It holds the comma's USB
- * connection, a wake lock while a comma is connected, and a notification
- * that says how things stand.
+ * connection, a wake lock while a comma is connected, a Wi-Fi lock while
+ * the server listens over Wi-Fi, and a notification that says how things
+ * stand.
  */
 class ServerService : LifecycleService() {
     private val graph get() = applicationContext.graph
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     private val usbEvents = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -87,6 +92,25 @@ class ServerService : LifecycleService() {
                 holdWakeLock(connected)
             }
         }
+        lifecycleScope.launch {
+            // Over Wi-Fi the phone may be a client on a network the comma is
+            // on too (a car's router), and a client's radio sleeps between
+            // beacons: a frame's packets would wait up to ~100 ms at the
+            // router. The comma turns its own power save off for the same
+            // reason (jetlink-root.sh wifi tune).
+            combine(graph.server.runState, graph.settings.values) { run, values ->
+                run == RunState.Serving && values.overWifi
+            }.distinctUntilChanged().collectLatest { holdWifiLock(it) }
+        }
+        lifecycleScope.launch {
+            // a comma whose dial file says `auto` finds the phone by these, on
+            // any network, at whatever address it has today
+            combine(graph.server.runState, graph.settings.values) { run, values ->
+                if (run == RunState.Serving && values.overWifi) values.port else null
+            }.distinctUntilChanged().collectLatest { port ->
+                if (port != null) Beacon.run(graph.settings.phoneId, port)
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -104,6 +128,7 @@ class ServerService : LifecycleService() {
     override fun onDestroy() {
         unregisterReceiver(usbEvents)
         holdWakeLock(false)
+        holdWifiLock(false)
         graph.scope.launch(Dispatchers.IO) {
             graph.usb.disconnect()
             graph.server.stop()
@@ -121,6 +146,35 @@ class ServerService : LifecycleService() {
         } else if (!hold && held != null) {
             held.release()
             wakeLock = null
+        }
+    }
+
+    /**
+     * Held while the server listens over Wi-Fi: low latency where Android
+     * has it (Q and later; in effect while the app is in the foreground with
+     * the screen on, which Keep Screen On sees to), else high performance.
+     * Nothing to do on the phone's own hotspot, where its radio is the
+     * access point, and harmless there.
+     */
+    private fun holdWifiLock(hold: Boolean) {
+        val held = wifiLock
+        if (hold && held == null) {
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = runCatching {
+                applicationContext.getSystemService(WifiManager::class.java)
+                    .createWifiLock(mode, "jetlink:wifi")
+                    .apply { setReferenceCounted(false); acquire() }
+            }.onFailure { Log.w(TAG, "no Wi-Fi lock: ${it.message}") }.getOrNull()
+            if (wifiLock != null) Log.i(TAG, "Wi-Fi lock held (${if (mode == WifiManager.WIFI_MODE_FULL_LOW_LATENCY) "low latency" else "high performance"})")
+        } else if (!hold && held != null) {
+            held.release()
+            wifiLock = null
+            Log.i(TAG, "Wi-Fi lock released")
         }
     }
 
@@ -156,6 +210,7 @@ class ServerService : LifecycleService() {
         const val ACTION_USB = "io.zoompilot.jetlink.USB"
         private const val CHANNEL = "server"
         private const val NOTIFICATION_ID = 1
+        private const val TAG = "jetlink"
 
         fun start(context: Context, action: String? = null) {
             ContextCompat.startForegroundService(context, Intent(context, ServerService::class.java).setAction(action))
