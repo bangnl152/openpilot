@@ -23,11 +23,11 @@ THROTTLE_COLORS = [
   rl.Color(114, 255, 92, 0),     # HSLF(112/360, 1.0, 0.68, 0.0)
 ]
 
-# vf: the same path while jetlink's big model drives (modelV2.big), in purple
+# vf: the same path while jetlink's big model drives (modelV2.big), in magenta
 BIG_MODEL_THROTTLE_COLORS = [
-  rl.Color(178, 92, 255, 102),   # HSLF(272/360, 1.0, 0.68, 0.4)
-  rl.Color(200, 140, 255, 89),   # HSLF(272/360, 1.0, 0.77, 0.35)
-  rl.Color(200, 140, 255, 0),    # HSLF(272/360, 1.0, 0.77, 0.0)
+  rl.Color(255, 110, 200, 102),  # magenta: no status colour of openpilot's or sunnypilot's is near it
+  rl.Color(255, 140, 215, 89),
+  rl.Color(255, 140, 215, 0),
 ]
 
 NO_THROTTLE_COLORS = [

@@ -24,15 +24,15 @@ THROTTLE_COLORS = [
   rl.Color(114, 255, 92, 0),     # HSLF(112/360, 1.0, 0.68, 0.0)
 ]
 
-# vf: the same path while jetlink's big model drives (modelV2.big), in purple
+# vf: the same path while jetlink's big model drives (modelV2.big), in magenta
 BIG_MODEL_THROTTLE_COLORS = [
-  rl.Color(178, 92, 255, 102),   # HSLF(272/360, 1.0, 0.68, 0.4)
-  rl.Color(200, 140, 255, 89),   # HSLF(272/360, 1.0, 0.77, 0.35)
-  rl.Color(200, 140, 255, 0),    # HSLF(272/360, 1.0, 0.77, 0.0)
+  rl.Color(255, 110, 200, 102),  # magenta: no status colour of openpilot's or sunnypilot's is near it
+  rl.Color(255, 140, 215, 89),
+  rl.Color(255, 140, 215, 0),
 ]
 
 # vf: the two lane lines (or road edges) closest to the car, while jetlink's big model drives
-BIG_MODEL_LANE_LINE_COLOR = rl.Color(178, 92, 255, 255)
+BIG_MODEL_LANE_LINE_COLOR = rl.Color(255, 110, 200, 255)  # magenta, bright enough to read as boldly as the green
 
 
 def big_model_drives(sm) -> bool:
