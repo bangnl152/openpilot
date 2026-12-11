@@ -20,7 +20,7 @@ CRUISE_DISABLED_CHAR = '–'
 
 SET_SPEED_PERSISTENCE = 2.5  # seconds
 # vf: jetlink's big model driving: the white chestnut tinted as the path is, shown for as long as it drives
-JETLINK_ACTIVE_TINT = (215, 160, 255)
+JETLINK_ACTIVE_TINT = (255, 110, 200)  # magenta, as the lane lines and the path
 
 
 @dataclass(frozen=True)
