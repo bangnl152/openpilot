@@ -58,7 +58,7 @@ def test_hold_ignores_small_swings():
   for i in range(400):                      # plan swings ±0.3 with a 15 s period; lead at our speed
     a = 0.3 * np.sin(2 * np.pi * i * DT / 15.0)
     out.append(step(m, a, D_DES))
-  assert np.max(np.abs(out[40:])) <= sf.HOLD_ACCEL + 1e-6
+  assert np.max(np.abs(out[40:])) <= 0.05
   assert m.state == 'hold'
 
 
@@ -69,10 +69,12 @@ def test_never_more_throttle_than_plan():
     d += 1.0 * DT
     out = step(m, 0.2, d, v_rel=1.0)
     assert out <= 0.2 + 1e-6
-  for i in range(100):                      # plan brakes: throttle gone within 0.5 s
+  for i in range(100):                      # plan brakes: throttle fades out within 1 s
     out = step(m, -0.2, d, v_rel=1.0)
-    if i >= 10:
-      assert out <= 1e-6
+    if i >= 20:
+      assert out <= 0.02
+    if i >= 60:
+      assert out <= 1e-3
 
 
 def test_lift_floor_keeps_min_gap():

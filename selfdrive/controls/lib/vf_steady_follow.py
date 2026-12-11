@@ -27,7 +27,8 @@ This runs after the other VinFast shapers and does four things:
    than 1 m/s, a brake releases no faster than 0.25 m/s³.
 
 Behind a lead, shaping changes the request at no more than 0.4 m/s³ up and
-0.8 m/s³ down. Without a lead a brake goes out at once. Anything that looks like danger (FCW, a stop, a braking lead, a gap under the
+0.8 m/s³ down, with the corners rounded (0.35 s) and the hold faded out at the
+band edges, so the request has no kinks. Without a lead a brake goes out at once. Anything that looks like danger (FCW, a stop, a braking lead, a gap under the
 minimum, a hard request, a hard closing) passes the plan through at once, and
 below 18 km/h the stop-and-go modules own the request.
 """
@@ -50,7 +51,6 @@ VREL_FILTER_S = 0.3        # [s]
 HOLD_VREL = 0.4            # [m/s]
 HOLD_GAP_LO = -0.12        # gap error (d - d_des) / d_des
 HOLD_GAP_HI = 0.25
-HOLD_ACCEL = 0.08          # [m/s²] what the hold still allows
 
 # 3. Lift early / soft floor while closing
 LIFT_FLOOR = -0.35         # [m/s²] softest brake while closing with room
@@ -85,6 +85,10 @@ CLOSING_RELEASE = 0.25     # [m/s³] releases no faster than this, so braking st
 
 # Rates
 RATE_UP = 0.4              # [m/s³] while shaping
+RATE_UP_ACCEL = 0.5        # [m/s³] behind a lead, outside the calm zone, toward a throttle
+SMOOTH_S = 0.35            # [s] round the corners of the rate-limited request (not in danger)
+HOLD_EDGE_V = 0.15         # [m/s] the hold fades out over this much |vRel| past HOLD_VREL - edge
+HOLD_EDGE_E = 0.05         # gap error over which the hold fades out at each band edge
 RATE_UP_PASS = 1.5         # [m/s³] leaving the shaping, e.g. a cut-in release
 RATE_DOWN = 0.8            # [m/s³] unless danger
 
@@ -93,7 +97,7 @@ OPEN_ROAD_MIN_V = 35.0 / 3.6     # [m/s]
 OPEN_ROAD_LEAD_T = 4.0           # [s] a lead farther than this does not count
 OPEN_ROAD_STEER_DEG = 10.0       # [deg] steering wheel, about R 300 m on a VF9
 OPEN_ROAD_CRUISE_MARGIN = 1.0 / 3.6
-OPEN_ROAD_ACCEL_MAX = 0.6        # [m/s²]
+OPEN_ROAD_ACCEL_MAX = 0.3        # [m/s²] gentle: +5 km/h in about 6 s
 
 
 def open_road(v_ego: float, v_cruise: float, lead, steer_deg: float, red_light: bool) -> bool:
@@ -125,6 +129,7 @@ class VfSteadyFollow:
     self.vrel = None
     self.since_lead = 99.0
     self.prev = float(a)
+    self.out = float(a)
     self.state = 'off'
 
   def _lead_vrel(self, lead, v_ego: float) -> float:
@@ -162,7 +167,7 @@ class VfSteadyFollow:
 
     if not ENABLED or fcw or should_stop or standstill or v_ego < MIN_V:
       self.state = 'off'
-      self.prev = a_target
+      self.prev = self.out = a_target
       return a_target
 
     target = a_target
@@ -182,34 +187,48 @@ class VfSteadyFollow:
         # lead is slower, never more throttle than the plan and never a throttle while it brakes.
         a_own = KV * vrel + KD * (d - d_des)
         state = 'own'
-        if abs(vrel) < HOLD_VREL and HOLD_GAP_LO < e < HOLD_GAP_HI:
-          a_own, state = 0.0, 'hold'
+        # Hold the pedal inside the band; fade the hold out at its edges so there is no kink.
+        w = max(float(np.clip((abs(vrel) - (HOLD_VREL - HOLD_EDGE_V)) / HOLD_EDGE_V, 0.0, 1.0)),
+                float(np.clip((e - HOLD_GAP_HI) / HOLD_EDGE_E + 0.5, 0.0, 1.0)),
+                float(np.clip((HOLD_GAP_LO - e) / HOLD_EDGE_E + 0.5, 0.0, 1.0)))
+        if w < 1.0:
+          a_own *= w
+          if w < 0.5:
+            state = 'hold'
         if a_own < 0.0:
           floor = -max(-LIFT_FLOOR, FLOOR_MARGIN * a_req)
           if a_own < floor and e > HOLD_GAP_LO:
             state = 'lift'
           a_own = max(a_own, floor) if e > HOLD_GAP_LO else a_own
         a_own = min(a_own, FOLLOW_ACCEL_MAX, max(a_target, 0.0))
-        target = float(np.clip(a_own, -HOLD_ACCEL, HOLD_ACCEL)) if state == 'hold' else float(a_own)
-    elif (self.since_lead < DROPOUT_HOLD_S and self.prev < DROPOUT_BRAKING
+        target = float(a_own)
+    elif (self.since_lead < DROPOUT_HOLD_S and self.out < DROPOUT_BRAKING
           and self.vrel is not None and self.vrel < DROPOUT_CLOSING):
       rate = 0.0 if self.since_lead < DROPOUT_FLAT_S else DROPOUT_RELEASE
-      target, state = min(a_target, self.prev + rate * self.dt), 'dropout'
+      self.prev = self.out
+      target, state = min(a_target, self.out + rate * self.dt), 'dropout'
 
     if danger or (state == 'pass' and not lead_on):
       # Danger, or open road: any brake goes out at once; only the release is rate limited.
       up = RATE_UP_PASS
-      if not lead_on and self.since_lead < DROPOUT_SLOW_S and self.prev < 0.0:
+      if not lead_on and self.since_lead < DROPOUT_SLOW_S and self.out < 0.0:
         up = DROPOUT_RELEASE
-      if lead_on and vrel < CLOSING_SLOW and self.prev < DROPOUT_BRAKING:
+      if lead_on and vrel < CLOSING_SLOW and self.out < DROPOUT_BRAKING:
         up = CLOSING_RELEASE
-      out = min(a_target, self.prev + up * self.dt)
+      out = min(a_target, self.out + up * self.dt)
       state = 'danger' if danger else 'pass'
+      self.prev = self.out = out
     else:
       up = RATE_UP if state != 'pass' else RATE_UP_PASS
+      if state == 'pass' and target > 0.0:
+        up = RATE_UP_ACCEL
       if state == 'dropout':
         up = 0.0 if self.since_lead < DROPOUT_FLAT_S else DROPOUT_RELEASE
-      out = float(np.clip(target, self.prev - RATE_DOWN * self.dt, self.prev + up * self.dt))
+      self.prev = float(np.clip(target, self.prev - RATE_DOWN * self.dt, self.prev + up * self.dt))
+      # Round the corners of the rate limit inside the calm zone.
+      self.out += (self.prev - self.out) * min(1.0, self.dt / SMOOTH_S)
+      if state == 'dropout' or (state == 'pass' and self.prev < self.out):
+        self.out = self.prev   # outside the calm zone a brake only waits for the rate limit
+      out = self.out
     self.state = state
-    self.prev = out
     return out
