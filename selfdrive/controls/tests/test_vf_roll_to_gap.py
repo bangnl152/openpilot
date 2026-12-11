@@ -6,7 +6,7 @@ import pytest
 
 import numpy as np
 
-from openpilot.selfdrive.controls.lib.vf_roll_to_gap import CRAWL_V, GAP_EXCESS_END, ROLL_ACCEL_MAX, VfRollToGap
+from openpilot.selfdrive.controls.lib.vf_roll_to_gap import CRAWL_V, GAP_EXCESS_END, ROLL_ACCEL_MAX, ROLL_RISE, VfRollToGap
 
 STOP_GAP = 5.5  # aggressive
 
@@ -302,7 +302,7 @@ def _lead(d, v, status=1, radar=1):
 
 
 def _run(rows):
-  f = VfRollToGap()
+  f = VfRollToGap(DT)
   out = []
   for _, v, st, pid, ls, d, vl, rad, mp, mx, mv, ma, ms, _es in rows:
     out.append(f.update(v_ego=v, standstill=bool(st), long_pid=bool(pid), lead=_lead(d, vl, ls, rad),
@@ -314,15 +314,17 @@ def _run(rows):
 DT = 0.05
 
 
-def _crawl(d0, v0=0.3, stop_gap=STOP_GAP, secs=20.0):
+def _crawl(d0, v0=0.3, a0=-0.2, stop_gap=STOP_GAP, secs=20.0):
   """Closed loop behind a stopped car: the crawl, then the normal stop at -0.2 (limo) once handed back."""
-  f = VfRollToGap()
-  d, v, a, vmax, amax, handed = d0, v0, 0.0, 0.0, 0.0, None
+  f = VfRollToGap(DT)
+  d, v, a, vmax, amax, handed, u, rise = d0, v0, a0, 0.0, 0.0, None, a0, 0.0
   for k in range(int(secs / DT)):
     on = f.update(v_ego=v, standstill=v < 0.01, long_pid=handed is None, lead=_lead(d, 0.0), model_lead_prob=1.0,
                   model_lead_x=d - 0.4, model_lead_v=0.0, stop_gap=stop_gap, mpc_accel=-0.1, fcw=False)
     if on:
-      u = f.accel(v)
+      u_new = f.accel(v, u)
+      rise = max(rise, (u_new - u) / DT)
+      u = u_new
     else:
       handed = handed if handed is not None else d
       u = -0.2 if v > 0.02 else 0.0
@@ -332,16 +334,18 @@ def _crawl(d0, v0=0.3, stop_gap=STOP_GAP, secs=20.0):
     vmax, amax = max(vmax, v), max(amax, a)
     if handed is not None and v == 0.0:
       break
-  return d, vmax, amax, handed
+  return d, vmax, amax, handed, rise
 
 
-@pytest.mark.parametrize("d0", [8.4, 7.8, 7.6])
-def test_crawl_stops_once_near_the_gap(d0):
-  d, vmax, amax, handed = _crawl(d0)
+@pytest.mark.parametrize("d0,v0,a0", [(8.45, 0.44, -0.05), (8.6, 0.72, -0.4), (8.0, 0.55, -0.3), (7.1, 0.3, -0.2)])
+def test_crawl_stops_once_near_the_gap(d0, v0, a0):
+  # starting points of the three logged far stops, and a shorter one
+  d, vmax, amax, handed, rise = _crawl(d0, v0, a0)
   assert handed is not None
   assert STOP_GAP - 0.1 < d < STOP_GAP + 0.5, d
-  assert vmax <= CRAWL_V + 0.05
+  assert vmax <= max(CRAWL_V, v0) + 0.05
   assert amax <= ROLL_ACCEL_MAX + 1e-6
+  assert rise <= ROLL_RISE + 1e-6
 
 
 @pytest.mark.parametrize("rows", [LOG1_STOP, LOG3_STOP, LOG4_STOP], ids=["log1", "log3", "log4"])
@@ -365,7 +369,7 @@ def _base(**kw):
 
 
 def test_base_case_is_active():
-  assert VfRollToGap().update(**_base())
+  assert VfRollToGap(DT).update(**_base())
 
 
 @pytest.mark.parametrize("kw", [
@@ -383,22 +387,30 @@ def test_base_case_is_active():
   dict(lead=_lead(6.5, 0.1), model_lead_x=6.4),  # only 1.0 m past the standstill gap
 ])
 def test_stays_out(kw):
-  assert not VfRollToGap().update(**_base(**kw))
+  assert not VfRollToGap(DT).update(**_base(**kw))
 
 
 def test_hands_back_near_the_gap():
-  f = VfRollToGap()
+  f = VfRollToGap(DT)
   assert f.update(**_base())
   assert f.update(**_base(lead=_lead(6.5, 0.1), model_lead_x=6.4))      # keeps rolling inside the hysteresis
   assert not f.update(**_base(lead=_lead(5.9, 0.1), model_lead_x=5.8))  # under 0.6 m past: the normal stop
 
 
 def test_crawl_slows_with_the_gap_left():
-  f = VfRollToGap()
+  f = VfRollToGap(DT)
   speeds = []
   for d in np.linspace(8.4, 5.5 + GAP_EXCESS_END, 20):
     f.update(**_base(lead=_lead(d, 0.0), model_lead_x=d - 0.4))
     speeds.append(f.crawl_speed())
   assert speeds[0] == CRAWL_V and speeds[-1] == 0.0
   assert all(np.diff(speeds) <= 1e-9)
-  assert f.accel(1.0) < 0.0 and f.accel(0.0) >= 0.0
+  assert f.accel(1.0, 0.0) < 0.0 and f.accel(0.0, 0.0) >= 0.0
+
+
+def test_accel_cap_and_rise():
+  f = VfRollToGap(DT)
+  f.update(**_base())
+  assert f.accel(0.0, 1.0) == ROLL_ACCEL_MAX                         # cap
+  assert abs(f.accel(0.0, -0.4) - (-0.4 + ROLL_RISE * DT)) < 1e-9     # climbs from a brake at ROLL_RISE
+  assert f.accel(2.0, 0.0) < 0.0                                     # too fast: brakes at once

@@ -350,7 +350,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.vf_departure = VfDeparture(dt) if CP.carFingerprint in DEPART_FINGERPRINTS else None
     self.vf_follow = VfStopFollow(dt, CP.carFingerprint) if CP.carFingerprint in FOLLOW_FINGERPRINTS else None
     self.vf_brake = VfBrakeShaper() if CP.brand == "vinfast" else None
-    self.vf_roll = VfRollToGap() if CP.brand == "vinfast" else None
+    self.vf_roll = VfRollToGap(dt) if CP.brand == "vinfast" else None
 
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
@@ -528,7 +528,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
             stop_gap=vf_stop_lead_gap_m(sm['selfdriveState'].personality, self.CP.carFingerprint),
             mpc_accel=float(output_a_target_mpc), fcw=self.fcw):
           self.output_should_stop = False
-          target = self.vf_roll.accel(v_ego)
+          target = self.vf_roll.accel(v_ego, float(self.output_a_target))
       # A timid model still climbs. A lead, a stop, city speed, or a real brake snaps.
       climbing = (v_ego >= HIGHWAY_EXPERIMENTAL_V and not self.output_should_stop and not lead_limiting
                   and float(output_a_target_e2e) >= HIGHWAY_MODEL_BRAKE)

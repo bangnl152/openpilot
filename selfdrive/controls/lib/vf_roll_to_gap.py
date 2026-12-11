@@ -13,7 +13,8 @@ was the same car within 0.8 m at prob 1.0.
 While the radar lead has stopped, the model's own lead is that same car, the car
 crawls, and the gap is still more than GAP_EXCESS past the standstill gap, the
 model's stop is held off and the car rolls on at a crawl that shrinks with the
-gap left, so it can always stop gently. Under GAP_EXCESS_END past the gap the
+gap left, so it can always stop gently. Throttle stays at +0.1 or under and
+climbs at ROLL_RISE at most, so the roll-on starts without a nudge. Under GAP_EXCESS_END past the gap the
 normal stop takes over and the limo stop finishes it: one stop, at the gap.
 
 It only takes over while longcontrol is in pid. If the stopping state had begun,
@@ -27,7 +28,9 @@ ROLL_V_MAX = 8.0 / 3.6         # [m/s] only from a crawl
 CRAWL_V = 2.2 / 3.6            # [m/s] crawl speed while rolling on
 CRAWL_DECEL = 0.3              # [m/s²] the crawl always stops within the gap left at this
 CRAWL_GAIN = 1.0               # [1/s] speed error to accel
-ROLL_ACCEL_MAX = 0.2           # [m/s²] the most throttle while rolling on
+ROLL_ACCEL_MAX = 0.1           # [m/s²] the most throttle while rolling on: a VF9 at a crawl tracks
+                               # +0.05..0.15 (+0.14 seen) but answers +0.15..0.30 with +0.35, up to +0.73
+ROLL_RISE = 0.3                # [m/s³] the rolling request climbs no faster than this
 ROLL_DECEL_MAX = -0.5          # [m/s²] the most brake it asks itself
 LEAD_STOPPED_V = 0.5           # [m/s] radar lead speed that counts as stopped
 MODEL_PROB = 0.5               # the model must see a lead
@@ -38,7 +41,8 @@ MPC_HARD = -0.8                # [m/s²] an MPC brake harder than this ends it
 
 
 class VfRollToGap:
-  def __init__(self):
+  def __init__(self, dt: float):
+    self.dt = dt
     self.reset()
 
   def reset(self):
@@ -63,6 +67,8 @@ class VfRollToGap:
     room = max(self.excess - GAP_EXCESS_END, 0.0)
     return min(CRAWL_V, math.sqrt(2.0 * CRAWL_DECEL * room))
 
-  def accel(self, v_ego: float) -> float:
+  def accel(self, v_ego: float, a_prev: float) -> float:
+    """Request while rolling on; a_prev is the planner's last published accel."""
     a = CRAWL_GAIN * (self.crawl_speed() - v_ego)
-    return float(min(max(a, ROLL_DECEL_MAX), ROLL_ACCEL_MAX))
+    a = min(max(a, ROLL_DECEL_MAX), ROLL_ACCEL_MAX)
+    return float(min(a, max(a_prev, ROLL_DECEL_MAX) + ROLL_RISE * self.dt))
