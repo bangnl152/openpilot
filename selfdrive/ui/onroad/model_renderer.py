@@ -25,9 +25,9 @@ THROTTLE_COLORS = [
 
 # vf: the same path while jetlink's big model drives (modelV2.big), in purple
 BIG_MODEL_THROTTLE_COLORS = [
-  rl.Color(178, 92, 255, 102),   # HSLF(272/360, 1.0, 0.68, 0.4)
-  rl.Color(200, 140, 255, 89),   # HSLF(272/360, 1.0, 0.77, 0.35)
-  rl.Color(200, 140, 255, 0),    # HSLF(272/360, 1.0, 0.77, 0.0)
+  rl.Color(215, 160, 255, 102),  # a light purple: about as bright as the green, so it reads as boldly
+  rl.Color(225, 180, 255, 89),
+  rl.Color(225, 180, 255, 0),
 ]
 
 NO_THROTTLE_COLORS = [
