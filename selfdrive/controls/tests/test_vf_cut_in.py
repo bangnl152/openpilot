@@ -177,32 +177,46 @@ def _run(rows, fcw=False, should_stop=False):
   return np.array(out)
 
 
+def _replay(out):
+  """The logged speed and gap, shifted by the change in request through a 0.32 s actuator lag."""
+  logged = np.array([r[6] for r in VF9_CUT_IN])
+  a = dv = dx = 0.0
+  v, gap = [], []
+  for i, r in enumerate(VF9_CUT_IN):
+    a += ((out[i] - logged[i]) - a) * DT / 0.32
+    dv += a * DT
+    dx += dv * DT
+    v.append((r[1] + dv) * 3.6)
+    if r[0] > 2.8:  # radar has the cut-in car
+      gap.append(r[3] - dx)
+  return min(v), min(gap)
+
+
 def test_vf9_cut_in_softened():
   logged = np.array([r[6] for r in VF9_CUT_IN])
   out = _run(VF9_CUT_IN)
   assert logged.min() < -2.2
-  # the car ahead brakes about -1.4 at worst: match it plus the margin, not the MPC's -2.3
-  assert out.min() >= -1.8, out.min()
+  assert out.min() >= -1.25, out.min()
   # never brakes harder than the planner, never adds throttle
   assert np.all(out >= logged - 1e-6)
   assert np.all(out[logged >= 0.0] == logged[logged >= 0.0])
 
 
-def test_vf9_cut_in_speed_estimate():
-  # Ego speed from the requested accel through a 0.32 s actuator lag, logged vs softened.
-  # Open loop, so it reads higher than the 23.7 km/h the car reached.
-  def vmin(acc):
-    v, a = VF9_CUT_IN[0][1], 0.0
-    lo = v
-    for u in acc:
-      a += (u - a) * DT / 0.32
-      v += a * DT
-      lo = min(lo, v)
-    return lo * 3.6
-  logged = vmin([r[6] for r in VF9_CUT_IN])
-  soft = vmin(_run(VF9_CUT_IN))
-  assert logged < 28.5
-  assert soft > 31.0, soft
+def test_vf9_cut_in_speed_and_gap():
+  logged = np.array([r[6] for r in VF9_CUT_IN])
+  v_log, gap_log = _replay(logged)
+  v_new, gap_new = _replay(_run(VF9_CUT_IN))
+  assert v_log < 24.0
+  assert v_new > 32.0, v_new
+  assert gap_new > gap_log - 0.2, (gap_new, gap_log)
+
+
+def test_vf9_cut_in_smoother():
+  logged = np.array([r[6] for r in VF9_CUT_IN])
+  jerk_log = np.abs(np.diff(logged)) / DT
+  jerk_new = np.abs(np.diff(_run(VF9_CUT_IN))) / DT
+  assert jerk_new.max() < 4.0 < jerk_log.max()
+  assert np.sqrt(np.mean(jerk_new ** 2)) < 0.8 * np.sqrt(np.mean(jerk_log ** 2))
 
 
 def test_no_cut_in_no_change():
@@ -210,8 +224,8 @@ def test_no_cut_in_no_change():
   assert np.all(_run(rows) == -2.0)
 
 
-def _cut_in_then(d, v_lead, a_lead=0.0):
-  return [(0.0, 11.0, 1, 30.0, 11.0, 0.0, -0.2)] + [(i * DT, 11.0, 1, d, v_lead, a_lead, -2.5) for i in range(1, 40)]
+def _cut_in_then(d, v_lead, a_lead=0.0, n=40):
+  return [(0.0, 11.0, 1, 30.0, 11.0, 0.0, -0.2)] + [(i * DT, 11.0, 1, d, v_lead, a_lead, -2.5) for i in range(1, n)]
 
 
 def test_closing_lead_keeps_full_brake():
@@ -220,11 +234,6 @@ def test_closing_lead_keeps_full_brake():
 
 def test_braking_lead_keeps_full_brake():
   assert np.all(_run(_cut_in_then(8.0, 11.0, a_lead=-2.2))[1:] == -2.5)
-
-
-def test_floor_follows_lead_brake():
-  out = _run(_cut_in_then(8.0, 11.0, a_lead=-1.5))
-  assert abs(out[-1] - (-1.8)) < 1e-6
 
 
 def test_too_near_keeps_full_brake():
@@ -237,18 +246,32 @@ def test_fcw_and_stop_keep_full_brake():
   assert np.all(_run(rows, should_stop=True)[1:] == -2.5)
 
 
-def test_floor_ramps_in_and_drops_at_once():
+def test_floor_keeps_the_gap():
+  # same speed: brake as hard as the car ahead
+  assert cut_in_floor(0.0, -1.5) == -1.5
+  assert cut_in_floor(0.0, 0.0) == -1.0
+  # pulling away 2 m/s: no brake needed even if it brakes a little
+  assert cut_in_floor(2.0, -0.5) == 0.0
+  assert abs(cut_in_floor(1.0, -1.2) - (-1.2 + 2.0 / 3.0)) < 1e-6
+
+
+def test_follows_lead_brake():
+  out = _run(_cut_in_then(8.0, 11.0, a_lead=-1.5))
+  assert abs(out[-1] - (-1.5)) < 0.01
+
+
+def test_limit_ramps_in_and_drops_at_once():
   rows = _cut_in_then(8.0, 11.0)
   out = _run(rows)
-  assert out[1] > -2.5 and out[1] < -2.0       # fading in, not a step
-  assert abs(out[-1] - cut_in_floor(0.0, 0.0)) < 1e-6
-  # lead starts closing: full brake on the next frame
-  rows2 = rows + [(2.0, 11.0, 1, 8.0, 9.0, 0.0, -2.5)]
-  assert _run(rows2)[-1] == -2.5
+  assert -2.5 < out[1] < -2.0       # fading in, not a step
+  assert abs(out[-1] - cut_in_floor(0.0, 0.0)) < 1e-3
+  # car ahead starts closing: full brake on the next frame
+  assert _run(rows + [(2.0, 11.0, 1, 8.0, 9.0, 0.0, -2.5)])[-1] == -2.5
 
 
-def test_window_expires():
-  rows = [(0.0, 11.0, 1, 30.0, 11.0, 0.0, -0.2)] + [(i * DT, 11.0, 1, 8.0, 11.0, 0.0, -2.5) for i in range(1, 200)]
+def test_window_expires_gently():
+  rows = _cut_in_then(8.0, 11.0, n=200)
   out = _run(rows)
   assert out[100] > -1.1
   assert out[-1] == -2.5
+  assert np.abs(np.diff(out[110:])).max() / DT < 2.0
