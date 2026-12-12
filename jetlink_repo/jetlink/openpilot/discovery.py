@@ -30,6 +30,7 @@ import logging
 import socket
 import threading
 import time
+from pathlib import Path
 from typing import NamedTuple
 
 log = logging.getLogger(__name__)
@@ -43,6 +44,53 @@ BEACON_TTL = 5.0
 # at once rather than FIND_WAIT late on every redial
 FIND_WAIT = 1.5
 MAX_BEACON = 1024
+# the kernel's IPv4 routing table: which networks the comma is on now
+ROUTE_FILE = Path('/proc/net/route')
+
+
+def _routes(path: Path | None = None) -> list[tuple[int, int, int]]:
+  """(destination, mask, gateway) of each IPv4 route, as ints in address order."""
+  try:
+    rows = (ROUTE_FILE if path is None else path).read_text().splitlines()[1:]
+  except OSError:
+    return []
+  out = []
+  for row in rows:
+    f = row.split()
+    try:
+      # the kernel writes each address as its 32 bits in host (little-endian) order
+      dest, gw, mask = (int.from_bytes(bytes.fromhex(x), 'little') for x in (f[1], f[2], f[7]))
+    except (IndexError, ValueError):
+      continue
+    out.append((dest, mask, gw))
+  return out
+
+
+def _addr(host: str) -> int | None:
+  try:
+    return int.from_bytes(socket.inet_aton(host), 'big')
+  except OSError:
+    return None
+
+
+def on_link(host: str, routes: list[tuple[int, int, int]] | None = None) -> bool:
+  """Is `host` on a network the comma is on now, with no gateway between?
+  A beacon heard on a network the comma has since left (a car's router,
+  before it joined the phone's hotspot) names an address it cannot reach.
+  Without a routing table to read, every host is."""
+  routes = _routes() if routes is None else routes
+  if not routes:
+    return True
+  a = _addr(host)
+  if a is None:
+    return False
+  return any(mask and gw == 0 and a & mask == dest & mask for dest, mask, gw in routes)
+
+
+def gateways(routes: list[tuple[int, int, int]] | None = None) -> set[str]:
+  """The default gateways now: on the phone's hotspot, the phone."""
+  routes = _routes() if routes is None else routes
+  return {socket.inet_ntoa(gw.to_bytes(4, 'big')) for dest, mask, gw in routes if dest == 0 and mask == 0 and gw}
 
 
 class Beacon(NamedTuple):
@@ -77,7 +125,8 @@ class Listener:
   def __init__(self, port: int = BEACON_PORT, clock=time.monotonic):
     self.port = port
     self.clock = clock
-    self._beacons: dict[str, Beacon] = {}
+    # by (phone, address): a phone on two networks the comma hears beacons from both
+    self._beacons: dict[tuple[str, str], Beacon] = {}
     self._cond = threading.Condition()
     self._thread: threading.Thread | None = None
     self._error: str | None = None
@@ -113,20 +162,26 @@ class Listener:
     beacon = parse(data, host, self.clock())
     if beacon is not None:
       with self._cond:
-        old = self._beacons.get(beacon.id)
-        if old is None or old.host != beacon.host or old.port != beacon.port:
+        old = self._beacons.get((beacon.id, beacon.host))
+        if old is None or old.port != beacon.port:
           log.warning("jetlink: phone %s (%s) beacons from %s:%d", beacon.id, beacon.name, beacon.host, beacon.port)
-        self._beacons[beacon.id] = beacon
+        self._beacons[(beacon.id, beacon.host)] = beacon
         self._cond.notify_all()
     return beacon
 
-  def newest(self, ident: str | None = None) -> Beacon | None:
-    """The newest beacon still fresh, from phone `ident` or any."""
+  def newest(self, ident: str | None = None, routes: list[tuple[int, int, int]] | None = None) -> Beacon | None:
+    """The beacon to dial, from phone `ident` or any: fresh, and from a host
+    on a network the comma is on now (on_link); of those, the phone that is
+    the comma's gateway first (its own hotspot, one Wi-Fi hop), then the
+    newest."""
     now = self.clock()
+    routes = _routes() if routes is None else routes
     with self._cond:
       fresh = [b for b in self._beacons.values()
                if now - b.seen <= BEACON_TTL and (ident is None or b.id == ident)]
-    return max(fresh, key=lambda b: b.seen, default=None)
+    fresh = [b for b in fresh if on_link(b.host, routes)]
+    gws = gateways(routes)
+    return max(fresh, key=lambda b: (b.host in gws, b.seen), default=None)
 
   def find(self, ident: str | None = None, wait: float = FIND_WAIT) -> Beacon | None:
     """The newest fresh beacon, waiting for one up to `wait` after the
