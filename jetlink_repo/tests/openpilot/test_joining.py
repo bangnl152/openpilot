@@ -1676,12 +1676,69 @@ class ShadowTest(ShadowBase):
     self.assertIsNone(self.s._shadow, 'took over after its proof')
     self.assertIs(self.s._active, self.big)
     self.assertEqual(self.big.ended, PROOF)
-    # sent before the small model runs, collected after it
-    self.assertEqual(self.big.order[:4], ['prepare', 'send', 'small', 'end'])
+    # sent beside the small model (each order of the two is fine), collected after both
+    first = self.big.order[:4]
+    self.assertEqual(first[3], 'end')
+    self.assertLess(first.index('prepare'), first.index('send'))
+    self.assertEqual(sorted(first[:3]), ['prepare', 'send', 'small'])
     self.assertTrue(self.log.has('takes over in control at 30 km/h'))
     self.assertEqual(self.frame(), 'big')
     self.assertTrue(self.s.chestnut)
     self.assertEqual(self.s.handovers, 1)
+
+  def test_the_send_runs_beside_the_small_model_on_another_thread(self):
+    # the small model waits for the send to start: run one after the other,
+    # as before, this would wait out the timeout and the frame fail
+    sending = threading.Event()
+    threads = {}
+    send = self.big.send
+
+    def slow_send(*a, **k):
+      threads['send'] = threading.get_ident()
+      sending.set()
+      return send(*a, **k)
+    self.big.send = slow_send
+    small_run = self.small.run
+
+    def run(*a, **k):
+      threads['small'] = threading.get_ident()
+      self.assertTrue(sending.wait(5.0), 'the send started while the small model ran')
+      return small_run(*a, **k)
+    self.small.run = run
+    self.assertEqual(self.frame(), 'small')
+    self.assertNotEqual(threads['send'], threads['small'])
+    self.assertEqual(self.big.order[-1], 'end')
+    self.assertIsNotNone(self.s._shadow)
+
+  def test_the_large_model_reads_a_copy_of_the_inputs(self):
+    seen = {}
+    prepare = self.big.prepare
+
+    def keep(bufs, transforms, inputs):
+      seen.update(inputs)
+      return prepare(bufs, transforms, inputs)
+    self.big.prepare = keep
+    inputs = {'desire_pulse': np.ones(8), 'traffic_convention': np.zeros(2), 'action_t': np.array([0.3]),
+              'features_buffer': np.zeros(4)}
+    self.s.run({}, {}, inputs)
+    self.assertEqual(set(seen), {'desire_pulse', 'traffic_convention', 'action_t'})
+    self.assertIsNot(seen['desire_pulse'], inputs['desire_pulse'])
+    np.testing.assert_array_equal(seen['desire_pulse'], np.ones(8))
+
+  def test_a_failed_prepare_lets_it_go_as_a_lost_link(self):
+    def broken(*a):
+      raise OSError('warp gone')
+    self.big.prepare = broken
+    self.assertEqual(self.frame(), 'small')
+    self.assertIsNone(self.s._shadow)
+    self.assertEqual((self.s._lags, self.s._drops), (0, 1))
+    self.assertTrue(self.log.has('failed behind the small one'))
+
+  def test_close_lets_the_helper_thread_go(self):
+    self.frame()
+    self.assertIsNotNone(self.s._beside)
+    self.s.close()
+    self.assertIsNone(self.s._beside)
 
   def test_health_goes_out_with_the_small_models_frame(self):
     enqueued = mock.Mock()

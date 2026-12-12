@@ -46,6 +46,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from jetlink import protocol as P
 from jetlink.comma import gadget
@@ -107,6 +108,10 @@ SHADOW_WAIT_FRAMES = 200
 # SHADOW_SLOW_LOGS times a modeld start: such a frame drops a camera frame
 SHADOW_SLOW_FRAME = 0.05
 SHADOW_SLOW_LOGS = 60
+# The inputs a shadow frame's prepare() reads, copied on the frame thread
+# before the small model runs (it zeroes the desire pulse's first slot in
+# place too): any key starting with one of these
+SHADOW_INPUTS = ('desire', 'traffic_convention', 'action_t')
 # how often a link that is ready but has nowhere to land gets checked, and
 # how long the check may take; both off the frame loop
 KEEPALIVE_PERIOD = 10.0
@@ -253,6 +258,10 @@ class JoiningModelState:
     self._shadow_frames = 0
     self._shadow_agree = 0
     self._shadow_slow_logs = 0
+    # The shadow's prepare and send run here, beside the small model rather
+    # than before it (_run_shadow): one thread, made with the first shadow
+    # frame, off the frame loop's core
+    self._beside: ThreadPoolExecutor | None = None
     self._stop = threading.Event()
 
     # whether the large model has produced a frame; a first inference that
@@ -550,17 +559,33 @@ class JoiningModelState:
                                   f'(drop ratio {self._frame_drop_ratio * 100:.2f} %)')
       return self._small.run(bufs, transforms, inputs, after_enqueue)
     t0 = time.monotonic()
+    # The large model's warp, packing and send (6 + 6 ms on a comma four, the
+    # zstd pass most of the send) go on the helper thread while the small
+    # model runs here: one after the other they came to 50-58 ms with the
+    # small model's 37, a dropped camera frame on every shadow attempt, and
+    # the drop it caused let the shadow go each time (drive of 2026-12-12:
+    # 9 minutes on the small model at 0.8 % dropped). Side by side the frame
+    # is the small model's own time plus the wait for whatever of the send
+    # is left. The large model is touched only by the helper until the wait
+    # below, and its inputs are copies: the small model writes the desire
+    # pulse in place
+    copied = {k: v.copy() for k, v in inputs.items() if k.startswith(SHADOW_INPUTS)}
+    job = self._helper().submit(_prepare_and_send, big, bufs, transforms, copied)
     try:
-      big.prepare(bufs, transforms, inputs)
-      t1 = time.monotonic()
-      big.send(False)
-    except Exception:
-      self._log.exception("jetlink: the large model failed behind the small one")
-      self._let_shadow_go(LOST, 'its link failed')
-      return self._small.run(bufs, transforms, inputs, after_enqueue)
-    t2 = time.monotonic()
-    result = self._small.run(bufs, transforms, inputs, after_enqueue)
+      result = self._small.run(bufs, transforms, inputs, after_enqueue)
+    finally:
+      t2 = time.monotonic()
+      try:
+        prepared, sent = job.result()
+        failed = None
+      except Exception as e:
+        prepared = sent = t2
+        failed = e
     t3 = time.monotonic()
+    if failed is not None:
+      self._log.error("jetlink: the large model failed behind the small one: %s: %s", type(failed).__name__, failed)
+      self._let_shadow_go(LOST, 'its link failed')
+      return result
     try:
       big_out = big.end(None, unused=True)
     except Exception as e:
@@ -570,10 +595,10 @@ class JoiningModelState:
     t4 = time.monotonic()
     if t4 - t0 > SHADOW_SLOW_FRAME and self._shadow_slow_logs < SHADOW_SLOW_LOGS:
       self._shadow_slow_logs += 1
-      self._log.warning("jetlink: shadow frame %d took %.0f ms: prepare %.0f, send %.0f, small model %.0f, "
-                        "large model's answer %.0f; drop ratio %.2f %%", self._shadow_frames + 1, (t4 - t0) * 1e3,
-                        (t1 - t0) * 1e3, (t2 - t1) * 1e3, (t3 - t2) * 1e3, (t4 - t3) * 1e3,
-                        self._frame_drop_ratio * 100)
+      self._log.warning("jetlink: shadow frame %d took %.0f ms: small model %.0f, beside it prepare %.0f and send %.0f, "
+                        "waited for the send %.0f, large model's answer %.0f; drop ratio %.2f %%",
+                        self._shadow_frames + 1, (t4 - t0) * 1e3, (t2 - t0) * 1e3, (prepared - t0) * 1e3,
+                        (sent - prepared) * 1e3, (t3 - t2) * 1e3, (t4 - t3) * 1e3, self._frame_drop_ratio * 100)
     if big.behind:
       self._let_shadow_go(BEHIND, big.behind)
       return result
@@ -594,6 +619,15 @@ class JoiningModelState:
       elif self._shadow_frames > rules.proving + SHADOW_WAIT_FRAMES:
         self._let_shadow_go(BEHIND, 'the wheel was not straight with the models agreeing in time')
     return result
+
+  def _helper(self) -> ThreadPoolExecutor:
+    """The shadow's helper thread, made on the first shadow frame, so it
+    can take the frame loop's scheduling (_beside_loop)."""
+    if self._beside is None:
+      loop = _scheduling()
+      self._beside = ThreadPoolExecutor(1, thread_name_prefix='jetlink-shadow',
+                                        initializer=_beside_loop, initargs=(loop,))
+    return self._beside
 
   @staticmethod
   def _has_output(big) -> bool:
@@ -929,6 +963,9 @@ class JoiningModelState:
   def close(self) -> None:
     first = not self._stop.is_set()   # the leave is said once; cleanups close twice
     self._stop.set()
+    beside, self._beside = self._beside, None
+    if beside is not None:
+      beside.shutdown(wait=False)
     self._available = False
     self._rejoin.set()
     # after the stop: the writer's next record is its last, and says stopping
@@ -949,6 +986,41 @@ class JoiningModelState:
         if first:
           self._leave(big, P.LEAVE_STOPPED)
         close()
+
+
+def _prepare_and_send(big, bufs, transforms, inputs) -> tuple[float, float]:
+  """A shadow frame's prepare and send, on the helper thread: when each
+  finished (time.monotonic), for the slow frame's log."""
+  big.prepare(bufs, transforms, inputs)
+  prepared = time.monotonic()
+  big.send(False)
+  return prepared, time.monotonic()
+
+
+def _scheduling() -> tuple | None:
+  """The calling thread's scheduling policy, priority and CPUs."""
+  try:
+    return os.sched_getscheduler(0), os.sched_getparam(0).sched_priority, os.sched_getaffinity(0)
+  except (OSError, AttributeError):
+    return None
+
+
+def _beside_loop(loop: tuple | None) -> None:
+  """The shadow's helper thread: one real-time priority under the frame
+  loop, on every CPU but the loop's, so it works while the small model runs
+  rather than waiting for the loop's core. A pinned loop's thread inherits
+  the pin and would only run once the loop waits. Best effort."""
+  if loop is None:
+    return
+  policy, priority, cpus = loop
+  try:
+    others = set(range(os.cpu_count() or 1)) - set(cpus)
+    if others:
+      os.sched_setaffinity(0, others)
+    if policy in (os.SCHED_FIFO, os.SCHED_RR) and priority > 1:
+      os.sched_setscheduler(0, policy, os.sched_param(priority - 1))
+  except (OSError, AttributeError, ValueError):
+    pass
 
 
 def _ahead(cameras, client, warp, model_size: tuple[int, int], log):
