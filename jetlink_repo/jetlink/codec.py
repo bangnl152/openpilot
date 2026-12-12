@@ -45,6 +45,9 @@ LEVEL = 1
 # On road frames zstd at -5 took about 45 % of level 1's time for about 75 %
 # of its ratio. A decoder reads any level the same way
 FAST_LEVEL = -5
+# what a server may ask for instead, in HELLO_RESP's `shadow_codec_level`
+# (a phone's setting): zstd's fast levels up to its default
+LEVELS = range(-7, 4)
 
 
 def available() -> bool:
@@ -67,6 +70,7 @@ class FrameEncoder:
     self.chunks = chunks
     self._delta = np.empty(self.shape, np.uint8)
     self._compressors = [zstandard.ZstdCompressor(level=level) for _ in range(chunks)]
+    self.fast_level = fast_level
     self._fast = [zstandard.ZstdCompressor(level=fast_level) for _ in range(chunks)]
     self._pool = ThreadPoolExecutor(max_workers=chunks, thread_name_prefix='jetlink-codec') if chunks > 1 else None
     # for the log: frames, bytes in and out, seconds spent
