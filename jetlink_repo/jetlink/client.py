@@ -131,6 +131,12 @@ class JetlinkClient:
     # False keeps frames plain, for A/B runs
     self.allow_compression = True
     self.compress = False
+    # compress at codec.FAST_LEVEL: set by openpilot.joining while a large
+    # model proves itself behind the small one, where the frame loop's time matters more than the bytes
+    self.fast_encode = False
+    # the zstd level those frames go at: codec.FAST_LEVEL, or the server's
+    # `shadow_codec_level` from its hello (_take_codec)
+    self.fast_level = codec.FAST_LEVEL
     self._encoder: codec.FrameEncoder | None = None
     # the frame whose image went ahead as datagrams: its request follows it there
     self._ahead_by_datagram: int | None = None
@@ -290,6 +296,10 @@ class JetlinkClient:
     this end allows it and has zstandard; plain ones otherwise, as before."""
     offered = hello.get('frame_codecs') or []
     self.compress = bool(self.allow_compression and codec.CODEC in offered and codec.available())
+    level = hello.get('shadow_codec_level')
+    # bool is an int too: a stray true is not level 1
+    self.fast_level = level if isinstance(level, int) and not isinstance(level, bool) and level in codec.LEVELS \
+      else codec.FAST_LEVEL
     if self.compress:
       log.info("frames go to the server compressed (%s)", codec.CODEC)
     elif self._encoder is not None:
@@ -299,11 +309,11 @@ class JetlinkClient:
   def _encode(self, warped) -> list:
     """The image as codec.CODEC's buffers, on an encoder for this spec's shape."""
     shape = tuple(self.spec.warped_shape)
-    if self._encoder is None or self._encoder.shape != shape:
+    if self._encoder is None or self._encoder.shape != shape or self._encoder.fast_level != self.fast_level:
       if self._encoder is not None:
         self._encoder.close()
-      self._encoder = codec.FrameEncoder(shape)
-    return self._encoder.encode(_as_bytes(warped, self.spec.warped_nbytes, 'warped'))
+      self._encoder = codec.FrameEncoder(shape, fast_level=self.fast_level)
+    return self._encoder.encode(_as_bytes(warped, self.spec.warped_nbytes, 'warped'), fast=self.fast_encode)
 
   def codec_stats(self) -> dict:
     """Compression so far on this client, for the log; {} when frames go plain."""

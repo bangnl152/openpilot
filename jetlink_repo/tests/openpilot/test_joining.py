@@ -1683,6 +1683,15 @@ class ShadowTest(ShadowBase):
     self.assertTrue(self.s.chestnut)
     self.assertEqual(self.s.handovers, 1)
 
+  def test_shadow_frames_compress_fast_and_driving_ones_do_not(self):
+    self.big.client.fast_encode = False
+    self.frame()
+    self.assertTrue(self.big.client.fast_encode, 'behind the small model')
+    for _ in range(PROOF):
+      self.frame()
+    self.assertIs(self.s._active, self.big)
+    self.assertFalse(self.big.client.fast_encode, 'driving')
+
   def test_health_goes_out_with_the_small_models_frame(self):
     enqueued = mock.Mock()
     self.frame(enqueued)

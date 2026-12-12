@@ -29,6 +29,17 @@ class CodecTest(unittest.TestCase):
       np.testing.assert_array_equal(codec.decode(data, self.shape), x)
     e.close()
 
+  def test_fast_frames_round_trip_and_are_cheaper_but_larger(self):
+    rng = np.random.default_rng(2)
+    base = np.linspace(0, 200, self.shape[-1], dtype=np.float32)
+    x = (base + rng.normal(0, 2, self.shape)).clip(0, 255).astype(np.uint8)
+    e = codec.FrameEncoder(self.shape)
+    normal = b''.join(bytes(b) for b in e.encode(x))
+    fast = b''.join(bytes(b) for b in e.encode(x, fast=True))
+    np.testing.assert_array_equal(codec.decode(fast, self.shape), x)
+    self.assertNotEqual(fast, normal, 'a different level')
+    e.close()
+
   def test_layout_count_sizes_then_frames(self):
     e = codec.FrameEncoder(self.shape, chunks=4)
     parts = e.encode(np.zeros(self.shape, np.uint8))

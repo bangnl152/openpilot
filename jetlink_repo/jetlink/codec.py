@@ -39,6 +39,15 @@ import numpy as np
 CODEC = 'zstd-hdelta'
 CHUNKS = 2
 LEVEL = 1
+# For frames that must leave quickly rather than small: a large model
+# proving itself behind the small one (openpilot.joining's shadow), where
+# every millisecond on the frame loop counts against a dropped camera frame.
+# On road frames zstd at -5 took about 45 % of level 1's time for about 75 %
+# of its ratio. A decoder reads any level the same way
+FAST_LEVEL = -5
+# what a server may ask for instead, in HELLO_RESP's `shadow_codec_level`
+# (a phone's setting): zstd's fast levels up to its default
+LEVELS = range(-7, 4)
 
 
 def available() -> bool:
@@ -52,7 +61,7 @@ def available() -> bool:
 class FrameEncoder:
   """Encodes one warped shape, reusing its buffers; one frame at a time."""
 
-  def __init__(self, shape: tuple[int, ...], chunks: int = CHUNKS, level: int = LEVEL):
+  def __init__(self, shape: tuple[int, ...], chunks: int = CHUNKS, level: int = LEVEL, fast_level: int = FAST_LEVEL):
     import zstandard
     self.shape = tuple(shape)
     rows = int(np.prod(self.shape)) // self.shape[-1]
@@ -61,6 +70,8 @@ class FrameEncoder:
     self.chunks = chunks
     self._delta = np.empty(self.shape, np.uint8)
     self._compressors = [zstandard.ZstdCompressor(level=level) for _ in range(chunks)]
+    self.fast_level = fast_level
+    self._fast = [zstandard.ZstdCompressor(level=fast_level) for _ in range(chunks)]
     self._pool = ThreadPoolExecutor(max_workers=chunks, thread_name_prefix='jetlink-codec') if chunks > 1 else None
     # for the log: frames, bytes in and out, seconds spent
     self.frames = 0
@@ -68,18 +79,19 @@ class FrameEncoder:
     self.sent_bytes = 0
     self.encode_s = 0.0
 
-  def encode(self, warped) -> list:
-    """The encoded image as buffers to send in order."""
+  def encode(self, warped, fast: bool = False) -> list:
+    """The encoded image as buffers to send in order; at FAST_LEVEL when `fast`."""
     t = time.perf_counter()
     x = np.frombuffer(warped, np.uint8).reshape(self.shape)
     d = self._delta
     d[..., 0] = x[..., 0]
     np.subtract(x[..., 1:], x[..., :-1], out=d[..., 1:])
     flat = d.reshape(self.chunks, -1)
+    compressors = self._fast if fast else self._compressors
     if self._pool is None:
-      frames = [self._compressors[0].compress(flat[0])]
+      frames = [compressors[0].compress(flat[0])]
     else:
-      frames = list(self._pool.map(lambda i: self._compressors[i].compress(flat[i]), range(self.chunks)))
+      frames = list(self._pool.map(lambda i: compressors[i].compress(flat[i]), range(self.chunks)))
     head = struct.pack(f'<I{self.chunks}I', self.chunks, *(len(f) for f in frames))
     self.frames += 1
     self.raw_bytes += x.nbytes

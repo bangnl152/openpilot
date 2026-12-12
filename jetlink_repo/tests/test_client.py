@@ -421,6 +421,31 @@ class FramesCompressed(FramesInFlight):
     self.assertLess(len(encoded), warped.nbytes)
     self.assertEqual(self.client.codec_stats()['codec'], codec.CODEC)
 
+  def test_fast_encode_sends_a_frame_that_decodes_the_same(self):
+    self.greet(frame_codecs=[codec.CODEC])
+    warped, packed = self.frame()
+    self.client.infer_begin(warped, packed, frame_id=5)
+    normal = bytes(self.peer.recv(timeout=2.0).payload)[P.INFER_REQ_SIZE:-len(packed.tobytes())]
+    self.client.fast_encode = True
+    self.client.infer_begin(warped, packed, frame_id=6)
+    fast = bytes(self.peer.recv(timeout=2.0).payload)[P.INFER_REQ_SIZE:-len(packed.tobytes())]
+    np.testing.assert_array_equal(codec.decode(fast, self.client.spec.warped_shape), warped)
+    self.assertNotEqual(fast, normal)
+
+  def test_the_servers_shadow_level_is_taken_and_a_bad_one_is_not(self):
+    self.greet(frame_codecs=[codec.CODEC], shadow_codec_level=1)
+    self.assertEqual(self.client.fast_level, 1)
+    warped, packed = self.frame()
+    self.client.fast_encode = True
+    self.client.infer_begin(warped, packed, frame_id=7)
+    self.peer.recv(timeout=2.0)
+    self.assertEqual(self.client._encoder.fast_level, 1)
+    for bad in (True, 99, 'fast', None):
+      self.greet(frame_codecs=[codec.CODEC], shadow_codec_level=bad)
+      self.assertEqual(self.client.fast_level, codec.FAST_LEVEL, bad)
+    self.greet(frame_codecs=[codec.CODEC])
+    self.assertEqual(self.client.fast_level, codec.FAST_LEVEL)
+
   def test_no_offer_or_turned_off_sends_the_frame_as_it_is(self):
     self.greet()
     self.assertFalse(self.client.compress)
