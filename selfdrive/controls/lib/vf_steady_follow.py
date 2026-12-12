@@ -50,7 +50,7 @@ VREL_FILTER_S = 0.3        # [s]
 # 2. Hold steady
 HOLD_VREL = 0.4            # [m/s]
 HOLD_GAP_LO = -0.12        # gap error (d - d_des) / d_des
-HOLD_GAP_HI = 0.25
+HOLD_GAP_HI = 0.10         # 12/12 drive: +25 % let the gap sit too far back
 
 # 3. Lift early / soft floor while closing
 LIFT_FLOOR = -0.35         # [m/s²] softest brake while closing with room
@@ -97,7 +97,23 @@ OPEN_ROAD_MIN_V = 35.0 / 3.6     # [m/s]
 OPEN_ROAD_LEAD_T = 4.0           # [s] a lead farther than this does not count
 OPEN_ROAD_STEER_DEG = 10.0       # [deg] steering wheel, about R 300 m on a VF9
 OPEN_ROAD_CRUISE_MARGIN = 1.0 / 3.6
-OPEN_ROAD_ACCEL_MAX = 0.3        # [m/s²] gentle: +5 km/h in about 6 s
+OPEN_ROAD_ACCEL_MAX = 0.3        # [m/s²] gentle: +5 km/h in about 6 s; never below the model's own
+
+# Close a gap the model leaves too long (Experimental, below 60 km/h).
+# VF9 drive 2026-12-12 (aggressive): following at 45-57 km/h the gap sat at +33..+60 %
+# of the desired gap (2.3-3.1 s, 29-49 m) for 40+ s per minute. The MPC asked for
+# +0.2..+0.3 m/s² to close it, but min(e2e, mpc) kept the model's ~0, so the car hung back.
+GAP_ENTER = 0.15                 # gap error to hand the pedal to the MPC
+GAP_EXIT = -0.05                 # back to min(e2e, mpc) once the gap is this short
+GAP_MIN_V = 30.0 / 3.6           # [m/s]
+GAP_CLOSING_ENTER = -0.5         # [m/s] not while closing faster than this
+GAP_CLOSING_EXIT = -1.5          # [m/s]
+GAP_MODEL_BRAKE = -0.15          # [m/s²] the model braking for something takes over (as HIGHWAY_MODEL_BRAKE)
+GAP_ACCEL_MAX = 0.5              # [m/s²] closing the gap, never below the model's own
+
+# Lowering the set speed with nothing ahead: brake gently, not -1.0 (12/12 drive, 65 -> 50 km/h).
+SET_SPEED_BRAKE = -0.6           # [m/s²]
+SET_SPEED_MARGIN = 1.0 / 3.6     # [m/s] only while above the driver's set speed by this
 
 
 def open_road(v_ego: float, v_cruise: float, lead, steer_deg: float, red_light: bool) -> bool:
@@ -107,6 +123,22 @@ def open_road(v_ego: float, v_cruise: float, lead, steer_deg: float, red_light: 
   if abs(steer_deg) > OPEN_ROAD_STEER_DEG:
     return False
   return not lead.status or float(lead.dRel) > OPEN_ROAD_LEAD_T * v_ego
+
+
+def set_speed_brake_floor(a_target: float, *, v_ego: float, v_set: float, v_cruise: float, cruise_source: bool,
+                          lead, fcw: bool, should_stop: bool, red_light: bool) -> float:
+  """Cap the cruise brake after the driver lowers the set speed with nothing ahead.
+
+  Only when the cruise plan is the source, the car is above the driver's own set speed,
+  and the planner's cruise speed is that set speed (no turn or speed-limit control lowering it).
+  """
+  if not ENABLED or not cruise_source or fcw or should_stop or red_light:
+    return a_target
+  if v_ego < v_set + SET_SPEED_MARGIN or v_cruise < v_set - 0.5 / 3.6:
+    return a_target
+  if lead.status and float(lead.dRel) < OPEN_ROAD_LEAD_T * v_ego:
+    return a_target
+  return max(float(a_target), SET_SPEED_BRAKE)
 
 
 def ls_slope(ts, ds) -> float:
@@ -131,6 +163,26 @@ class VfSteadyFollow:
     self.prev = float(a)
     self.out = float(a)
     self.state = 'off'
+    self.gap_close = False
+
+  def update_gap_close(self, *, v_ego: float, lead, d_des: float, steer_deg: float, red_light: bool,
+                       should_stop: bool, model_accel: float, vn_follow_m=None) -> bool:
+    """True while the MPC, not min(e2e, mpc), should drive the gap to a radar lead."""
+    ok = (ENABLED and bool(lead.status) and bool(getattr(lead, 'radar', True)) and v_ego >= GAP_MIN_V
+          and not red_light and not should_stop and abs(steer_deg) < OPEN_ROAD_STEER_DEG
+          and model_accel >= GAP_MODEL_BRAKE)
+    if ok:
+      d = float(lead.dRel)
+      e = (d - d_des) / max(d_des, 1.0)
+      vrel = self.vrel if self.vrel is not None else float(lead.vRel)
+      if vn_follow_m is not None and d < vn_follow_m:
+        ok = False
+      elif self.gap_close:
+        ok = e > GAP_EXIT and vrel > GAP_CLOSING_EXIT
+      else:
+        ok = e > GAP_ENTER and vrel > GAP_CLOSING_ENTER
+    self.gap_close = bool(ok)
+    return self.gap_close
 
   def _lead_vrel(self, lead, v_ego: float) -> float:
     d = float(lead.dRel)
