@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import socket
+import time
 from unittest import mock
 
 import pytest
@@ -93,8 +94,11 @@ def test_a_real_beacon_over_udp_is_heard():
   heard = discovery.Listener(port=port)
   heard.start()
   with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as send:
-    for _ in range(20):
+    # find() waits only while the listener is new: give its thread a moment
+    # to read each datagram, or a loaded machine runs out of tries
+    for _ in range(50):
       send.sendto(beacon(port=6000), ('127.0.0.1', port))
+      time.sleep(0.05)
       found = heard.find(wait=0.1)
       if found:
         break
