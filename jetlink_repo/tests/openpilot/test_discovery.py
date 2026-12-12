@@ -126,3 +126,57 @@ def test_auto_with_neither_is_not_dialed_elsewhere():
        mock.patch.object(settings, '_gateway', return_value=None), \
        pytest.raises(ConnectionError, match='a1b2c3d4'):
     settings.wifi_dial()
+
+
+def route(iface, dest, gw, mask):
+  """One /proc/net/route row, as the kernel writes it (little-endian hex)."""
+  def le(a):
+    return f"{int.from_bytes(socket.inet_aton(a), 'little'):08X}"
+  return f"{iface}\t{le(dest)}\t{le(gw)}\t0003\t0\t0\t600\t{le(mask)}\t0\t0\t0"
+
+
+def routes_of(tmp_path, *rows):
+  p = tmp_path / 'route'
+  p.write_text('Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n' + '\n'.join(rows) + '\n')
+  return discovery._routes(p)
+
+
+HOTSPOT = ('wlan0', '172.17.86.0', '0.0.0.0', '255.255.255.0')
+HOTSPOT_DEFAULT = ('wlan0', '0.0.0.0', '172.17.86.102', '0.0.0.0')
+ROUTER = ('wlan0', '192.168.1.0', '0.0.0.0', '255.255.255.0')
+ROUTER_DEFAULT = ('wlan0', '0.0.0.0', '192.168.1.1', '0.0.0.0')
+
+
+def test_on_link_reads_the_routing_table(tmp_path):
+  rt = routes_of(tmp_path, route(*HOTSPOT), route(*HOTSPOT_DEFAULT))
+  assert discovery.on_link('172.17.86.102', rt)
+  assert not discovery.on_link('192.168.1.50', rt)
+  assert discovery.gateways(rt) == {'172.17.86.102'}
+  assert discovery.on_link('192.168.1.50', [])   # no table to read: every host is
+
+
+def test_after_leaving_the_router_its_beacon_is_not_dialed(tmp_path):
+  # on the car's router the phone beaconed from 192.168.1.50; the comma then
+  # joined the phone's hotspot, and that beacon is still fresh
+  clock = Clock()
+  heard = discovery.Listener(clock=clock)
+  heard.note(beacon(), '192.168.1.50')
+  on_hotspot = routes_of(tmp_path, route(*HOTSPOT), route(*HOTSPOT_DEFAULT))
+  assert heard.newest(routes=on_hotspot) is None
+  clock.now += 0.5
+  heard.note(beacon(), '172.17.86.102')
+  assert heard.newest(routes=on_hotspot).host == '172.17.86.102'
+
+
+def test_the_phone_as_the_gateway_comes_first(tmp_path):
+  # the comma on both (a router on one interface, the hotspot on another):
+  # the phone's own hotspot, one hop, even when the other beacon is newer
+  clock = Clock()
+  heard = discovery.Listener(clock=clock)
+  heard.note(beacon(), '172.17.86.102')
+  clock.now += 0.5
+  heard.note(beacon(), '192.168.1.50')
+  both = routes_of(tmp_path, route(*HOTSPOT), route(*HOTSPOT_DEFAULT), route('wlan1', *ROUTER[1:]))
+  assert heard.newest(routes=both).host == '172.17.86.102'
+  on_router = routes_of(tmp_path, route(*ROUTER), route(*ROUTER_DEFAULT))
+  assert heard.newest(routes=on_router).host == '192.168.1.50'

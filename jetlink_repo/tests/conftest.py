@@ -58,3 +58,5 @@ def no_dial_file(monkeypatch, tmp_path_factory):
   from jetlink.openpilot import discovery
   monkeypatch.setattr(discovery, 'find', lambda ident=None, wait=0.0: None)
   monkeypatch.setattr(settings, 'AUTO_IFACE', 'jetlink-test-no-such-iface')
+  # no routing table: every beacon's host counts as on a network the comma is on
+  monkeypatch.setattr(discovery, 'ROUTE_FILE', d / 'no-route')
