@@ -131,6 +131,9 @@ class JetlinkClient:
     # False keeps frames plain, for A/B runs
     self.allow_compression = True
     self.compress = False
+    # compress at codec.FAST_LEVEL: set by openpilot.joining while a large
+    # model proves itself behind the small one, where the frame loop's time matters more than the bytes
+    self.fast_encode = False
     self._encoder: codec.FrameEncoder | None = None
     # the frame whose image went ahead as datagrams: its request follows it there
     self._ahead_by_datagram: int | None = None
@@ -303,7 +306,7 @@ class JetlinkClient:
       if self._encoder is not None:
         self._encoder.close()
       self._encoder = codec.FrameEncoder(shape)
-    return self._encoder.encode(_as_bytes(warped, self.spec.warped_nbytes, 'warped'))
+    return self._encoder.encode(_as_bytes(warped, self.spec.warped_nbytes, 'warped'), fast=self.fast_encode)
 
   def codec_stats(self) -> dict:
     """Compression so far on this client, for the log; {} when frames go plain."""

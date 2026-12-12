@@ -550,6 +550,10 @@ class JoiningModelState:
                                   f'(drop ratio {self._frame_drop_ratio * 100:.2f} %)')
       return self._small.run(bufs, transforms, inputs, after_enqueue)
     t0 = time.monotonic()
+    # its frames go out compressed faster and larger (codec.FAST_LEVEL): a
+    # shadow frame is its warp and send and the small model's whole run, and
+    # past 50 ms it drops a camera frame, which lets it go
+    _fast_encode(big, True)
     try:
       big.prepare(bufs, transforms, inputs)
       t1 = time.monotonic()
@@ -604,6 +608,8 @@ class JoiningModelState:
     """The large model behind the small one drives from the next frame, its
     proof done; its first frame driving announces it, as after a swap."""
     self._shadow = None
+    # driving, its frames are small again: the link's time is the frame's
+    _fast_encode(big, False)
     self._swap_in(big)
     self._log.warning("jetlink: large model takes over %s, after %d frames behind the small model",
                       how, self._shadow_frames)
@@ -949,6 +955,13 @@ class JoiningModelState:
         if first:
           self._leave(big, P.LEAVE_STOPPED)
         close()
+
+
+def _fast_encode(big, on: bool) -> None:
+  """Its client compresses at codec.FAST_LEVEL, or back at codec.LEVEL."""
+  client = getattr(big, 'client', None)
+  if client is not None and hasattr(client, 'fast_encode'):
+    client.fast_encode = on
 
 
 def _ahead(cameras, client, warp, model_size: tuple[int, int], log):
