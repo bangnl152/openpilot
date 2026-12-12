@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from openpilot.selfdrive.controls.lib import vf_steady_follow as sf
-from openpilot.selfdrive.controls.lib.vf_steady_follow import VfSteadyFollow, ls_slope, open_road
+from openpilot.selfdrive.controls.lib.vf_steady_follow import VfSteadyFollow, ls_slope, open_road, set_speed_brake_floor
 
 DT = 0.05
 V = 15.0                    # 54 km/h
@@ -170,3 +170,46 @@ def test_open_road():
   assert not open_road(59.5 / 3.6, v_set, no_lead, 2.0, False)       # at the set speed
   assert not open_road(53 / 3.6, v_set, lead(40.0), 2.0, False)      # lead in reach
   assert open_road(53 / 3.6, v_set, lead(80.0), 2.0, False)          # lead far away
+
+
+def gap(m, d, v_rel=0.0, **kw):
+  args = dict(v_ego=V, lead=lead(d, v_rel), d_des=D_DES, steer_deg=0.0, red_light=False,
+              should_stop=False, model_accel=0.0)
+  args.update(kw)
+  return m.update_gap_close(**args)
+
+
+def test_gap_close_hysteresis():
+  m = VfSteadyFollow(DT)
+  assert not gap(m, D_DES * 1.10)              # inside the band: the model keeps the pedal
+  assert gap(m, D_DES * 1.30)                  # 12/12 drive: +33 % -> MPC closes it
+  assert gap(m, D_DES * 1.02)                  # stays on while closing in
+  assert not gap(m, D_DES * 0.90)              # shorter than the desired gap: back to min(e2e, mpc)
+  assert not gap(m, D_DES * 1.10)
+
+
+def test_gap_close_off_conditions():
+  for kw in (dict(red_light=True), dict(should_stop=True), dict(steer_deg=30.0), dict(model_accel=-0.3)):
+    m = VfSteadyFollow(DT)
+    assert not gap(m, D_DES * 1.5, **kw)
+  m = VfSteadyFollow(DT)
+  assert not gap(m, D_DES * 1.5, v_rel=-1.0)   # closing already: not entering
+  m = VfSteadyFollow(DT)
+  assert not m.update_gap_close(v_ego=V, lead=lead(D_DES * 1.5, radar=False), d_des=D_DES, steer_deg=0.0,
+                                red_light=False, should_stop=False, model_accel=0.0)  # vision-only lead
+  m = VfSteadyFollow(DT)
+  assert not gap(m, D_DES * 1.5, v_ego=5.0)    # slow
+  m = VfSteadyFollow(DT)
+  assert gap(m, D_DES * 1.5)
+  assert not gap(m, D_DES * 1.5, vn_follow_m=D_DES * 2)   # inside the legal gap
+
+
+def test_set_speed_brake_floor():
+  no_lead = lead(0.0, status=False)
+  kw = dict(v_ego=65 / 3.6, v_set=50 / 3.6, v_cruise=50 / 3.6, cruise_source=True, lead=no_lead,
+            fcw=False, should_stop=False, red_light=False)
+  assert set_speed_brake_floor(-1.0, **kw) == sf.SET_SPEED_BRAKE        # 12/12: 65 -> 50 braked -1.0
+  assert set_speed_brake_floor(-0.3, **kw) == -0.3
+  for k, v in (('cruise_source', False), ('fcw', True), ('should_stop', True), ('red_light', True),
+               ('v_cruise', 40 / 3.6), ('lead', lead(30.0)), ('v_ego', 50.2 / 3.6)):
+    assert set_speed_brake_floor(-1.0, **{**kw, k: v}) == -1.0
