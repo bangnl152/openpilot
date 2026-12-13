@@ -32,6 +32,8 @@ ROLL_ACCEL_MAX = 0.1           # [m/s²] the most throttle while rolling on: a V
                                # +0.05..0.15 (+0.14 seen) but answers +0.15..0.30 with +0.35, up to +0.73
 ROLL_RISE = 0.3                # [m/s³] the rolling request climbs no faster than this
 ROLL_DECEL_MAX = -0.5          # [m/s²] the most brake it asks itself
+BRAKE_EASE = 1.0               # [m/s³] taking over from a harder brake, ease off at this, not in one step
+                               # (VF9 2026-12-12 13:12:17: -0.86 to -0.52 in one frame, IMU jerk 1.1)
 LEAD_STOPPED_V = 0.5           # [m/s] radar lead speed that counts as stopped
 MODEL_PROB = 0.5               # the model must see a lead
 MODEL_MATCH_M = 2.0            # [m] and that lead within this of the radar lead
@@ -71,4 +73,5 @@ class VfRollToGap:
     """Request while rolling on; a_prev is the planner's last published accel."""
     a = CRAWL_GAIN * (self.crawl_speed() - v_ego)
     a = min(max(a, ROLL_DECEL_MAX), ROLL_ACCEL_MAX)
-    return float(min(a, max(a_prev, ROLL_DECEL_MAX) + ROLL_RISE * self.dt))
+    rate = ROLL_RISE if a_prev >= ROLL_DECEL_MAX else BRAKE_EASE
+    return float(min(a, a_prev + rate * self.dt))

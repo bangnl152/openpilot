@@ -414,3 +414,17 @@ def test_accel_cap_and_rise():
   assert f.accel(0.0, 1.0) == ROLL_ACCEL_MAX                         # cap
   assert abs(f.accel(0.0, -0.4) - (-0.4 + ROLL_RISE * DT)) < 1e-9     # climbs from a brake at ROLL_RISE
   assert f.accel(2.0, 0.0) < 0.0                                     # too fast: brakes at once
+
+
+def test_taking_over_from_a_harder_brake_eases_off():
+  # VF9 2026-12-12 13:12:17: it took over from -0.86 and asked -0.52 in the next frame (IMU jerk 1.1).
+  from openpilot.selfdrive.controls.lib.vf_roll_to_gap import BRAKE_EASE, ROLL_DECEL_MAX
+  f = VfRollToGap(DT)
+  f.update(**_base(v_ego=1.9, lead=_lead(9.2, 0.0), model_lead_x=8.8))
+  u, steps = -0.86, []
+  for _ in range(10):
+    u_new = f.accel(1.9, u)
+    steps.append(u_new - u)
+    u = u_new
+  assert max(steps) <= BRAKE_EASE * DT + 1e-9
+  assert abs(u - ROLL_DECEL_MAX) < 1e-9
