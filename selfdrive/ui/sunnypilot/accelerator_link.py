@@ -17,7 +17,8 @@ from openpilot.system.ui.lib.multilang import tr
 
 LINK_MODES = MODES
 LINK_PARAM = KEYS.link
-LINK_MODE_TITLES = {"off": "Off", "usb": "USB", "ios": "iOS", "wifi": "Wi-Fi"}
+# wifi: the network mode, which carries a phone on an Ethernet cable as well as on Wi-Fi
+LINK_MODE_TITLES = {"off": "Off", "usb": "USB", "ios": "iOS", "wifi": "LAN"}
 
 
 def link_mode() -> str:
