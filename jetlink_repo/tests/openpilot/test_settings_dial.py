@@ -121,7 +121,7 @@ def test_a_server_named_makes_a_port_setting_wifi(tmp_path, mode, named, read):
 
 def test_the_panel_names_the_server_the_file_names():
   settings.DIAL_FILE.write_text('192.168.61.2')
-  assert status.link_transport('wifi') == 'Wi-Fi (192.168.61.2)'
+  assert status.link_transport('wifi') == 'LAN (192.168.61.2)'
 
 
 class Log:

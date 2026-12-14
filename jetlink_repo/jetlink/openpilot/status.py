@@ -175,10 +175,11 @@ def link_transport(mode: str | None = None, live: dict | None = None) -> str:
   if mode == 'wifi':
     from jetlink.openpilot.settings import dial_configured
     try:
-      # no dial file: the phone is found by its beacons or as the hotspot's gateway
-      return f"Wi-Fi ({dial_configured() or 'auto'})"
+      # no dial file: the phone is found by its beacons or as the hotspot's gateway.
+      # LAN: the network mode carries a phone on an Ethernet cable as well as on Wi-Fi
+      return f"LAN ({dial_configured() or 'auto'})"
     except Exception:
-      return "Wi-Fi ({}:{})".format(*WIFI_DIAL)
+      return "LAN ({}:{})".format(*WIFI_DIAL)
   try:
     if live is not None and live.get('link') in ('usb', 'cable'):
       kind, peer = live['link'], live.get('peer')

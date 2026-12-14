@@ -69,11 +69,12 @@ class CurrentModelInfo(Widget):
     self.info_text.set_position(self._rect.x + 20, self._rect.y + 161 - 25)
     self.info_text.render()
 
-LINK_MODE_LABELS = {"off": "off", "usb": "usb", "ios": "iOS", "wifi": "Wi-Fi"}
+# wifi: the network mode, which carries a phone on an Ethernet cable as well as on Wi-Fi
+LINK_MODE_LABELS = {"off": "off", "usb": "usb", "ios": "iOS", "wifi": "LAN"}
 
 
 class AcceleratorLinkToggle(BigMultiToggle):
-  """Off / USB / iOS / Wi-Fi. Cycles on tap; only parked."""
+  """Off / USB / iOS / LAN. Cycles on tap; only parked."""
 
   def __init__(self):
     super().__init__(tr("jetlink"), [tr(LINK_MODE_LABELS[m]) for m in LINK_MODES])
