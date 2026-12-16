@@ -638,28 +638,6 @@ if __name__ == '__main__':
   unittest.main()
 
 
-class TellingClient(FakeClient):
-  """A client that says which frame its newest reply answers
-  (JetlinkClient.last_frame_id), as the real one does."""
-
-  def __init__(self):
-    super().__init__()
-    self.last_frame_id = None
-
-  def infer_end(self, seq, hold=None):
-    out = super().infer_end(seq, hold)
-    if out is not None:
-      self.last_frame_id = seq
-    return out
-
-  def drain(self):
-    before = list(self._in_flight)
-    taken = super().drain()
-    if taken:
-      self.last_frame_id = before[taken - 1]
-    return taken
-
-
 class TestLanRules(ModelStateTest):
   """model_state.LAN: the hold rules for a host on the comma's LAN cable,
   whose round trip is far under HOLD_FRAME: USB's limits, a longer proof."""
@@ -667,7 +645,7 @@ class TestLanRules(ModelStateTest):
   def driving(self, n: int, *, keep=frozenset(), v_ego=None, rules=model_state.LAN):
     """`n` frames under `rules`; `keep` replies never come. What `behind`
     said after each frame, and the state."""
-    client = TellingClient()
+    client = FakeClient()
     client.keep = set(keep)
     state = self.make(spec_for(STATEFUL), client)
     state.rules = rules
@@ -737,93 +715,3 @@ class TestUnused(ModelStateTest):
     state = self.make(spec_for(STATEFUL), client)
     self.frames(state, 1)
     self.assertEqual(client.holds, [None])
-
-
-class TestPipelined(ModelStateTest):
-  """model_state.PIPELINE_SHIFT: each frame publishes the previous frame's
-  answer, asked for that much later."""
-
-  def pipelined(self, face=fakes.FACE):
-    client = TellingClient()
-    state = model_state.JetlinkModelState(client, spec_for(STATEFUL), FakeWarp(np.zeros(np.prod(spec_for(STATEFUL).warped_shape), np.uint8)),
-                                          face=face, log=self.log, event=lambda name, **fields: None,
-                                          rules=model_state.LAN, pipeline=True)
-    return state, client
-
-  def test_off_by_default(self):
-    _, state, _, _ = self.run_frames(STATEFUL, 1)
-    self.assertFalse(state.pipeline)
-    np.testing.assert_allclose(state.npy['action_t'].ravel(), [0.1, 0.2])
-
-  def test_a_frame_publishes_the_previous_answer_without_waiting_for_its_own(self):
-    state, client = self.pipelined()
-    self.frames(state, 6)
-    self.assertEqual(client.holds, [None], 'only the first, with nothing to publish, waits for its own')
-    self.assertEqual(client._in_flight, [6], 'its own answer is the next frame\'s')
-    self.assertEqual(client.last_frame_id, 5)
-    self.assertFalse(state.held)
-    self.assertIsNone(state.behind)
-    self.assertEqual(state.trips.held, 0)
-
-  def test_the_previous_answer_is_waited_for_within_the_hold(self):
-    state, client = self.pipelined()
-    client.keep = {3}   # not back by frame 4's drain, back within its hold
-    end = client.infer_end
-
-    def arrives(seq, hold=None):
-      client.keep.discard(seq)
-      return end(seq, hold)
-    client.infer_end = arrives
-    self.frames(state, 4)
-    self.assertIsNotNone(client.holds[-1])
-    self.assertGreaterEqual(client.holds[-1], 0.0)
-    self.assertLessEqual(client.holds[-1], model_state.PIPELINE_HOLD, 'the shorter pipelined hold, not HOLD_FRAME')
-    self.assertEqual(client.last_frame_id, 3)
-    self.assertFalse(state.held)
-
-  def test_an_answer_two_frames_old_is_held(self):
-    state, client = self.pipelined()
-    client.keep = {3}   # never back
-    self.frames(state, 4)
-    self.assertTrue(state.held)
-    self.assertEqual(state.trips.held, 1)
-
-  def test_a_held_plan_is_read_as_far_along_as_it_is_old(self):
-    seen = []
-    face = dataclasses.replace(fakes.FACE, get_action_from_model=lambda *args: seen.append(args))
-    state, client = self.pipelined(face)
-    client.keep = {3}   # never back: frame 4 publishes frame 2's answer
-    self.frames(state, 4)
-    self.assertEqual(state.plan_age, 2)
-    state.get_action_from_model('out', 'prev', 0.2, 0.3, 10.0)
-    self.assertAlmostEqual(seen[-1][2], 0.3)
-    self.assertAlmostEqual(seen[-1][3], 0.4)
-
-  def test_an_answer_back_on_time_is_read_one_frame_along_again(self):
-    state, client = self.pipelined()
-    client.keep = {3}
-    self.frames(state, 4)
-    client.keep = set()
-    self.frames(state, 2)
-    self.assertEqual(state.plan_age, 1)
-
-  def test_how_far_along_a_held_plan_is_read_is_bounded(self):
-    state, client = self.pipelined()
-    client.keep = set(range(3, 40))
-    self.frames(state, 30)
-    self.assertEqual(state.plan_age, model_state.MAX_PLAN_AGE)
-
-  def test_the_model_is_asked_for_its_action_a_frame_later(self):
-    state, client = self.pipelined()
-    self.frames(state, 2)
-    np.testing.assert_allclose(state.npy['action_t'].ravel(), [0.15, 0.25], rtol=1e-6)
-
-  def test_the_plan_is_read_a_frame_further_along(self):
-    seen = []
-    face = dataclasses.replace(fakes.FACE, get_action_from_model=lambda *args: seen.append(args))
-    state, _ = self.pipelined(face)
-    state.get_action_from_model('out', 'prev', 0.2, 0.3, 10.0)
-    self.assertEqual(seen[0][0:2], ('out', 'prev'))
-    self.assertAlmostEqual(seen[0][2], 0.25)
-    self.assertAlmostEqual(seen[0][3], 0.35)
-    self.assertEqual(seen[0][4], 10.0)

@@ -107,9 +107,6 @@ class JetlinkClient:
     # the newest model output read off the link, whichever call read it: what
     # a frame whose own reply is late publishes again (JetlinkModelState.end)
     self.last_output: np.ndarray | None = None
-    # the frame_id last_output answers: a held frame's plan is this many
-    # frames behind the frame it stands in for (JetlinkModelState.end)
-    self.last_frame_id: int | None = None
     # frames sent and not yet answered, oldest first. More than one after a
     # reply a frame gave up on (infer_end with hold)
     self._in_flight: deque[Sent] = deque()
@@ -270,7 +267,6 @@ class JetlinkClient:
     # its last output is nothing the new model may publish
     self._in_flight.clear()
     self.last_output = None
-    self.last_frame_id = None
     self.frames_lost = 0
     self.t.send_json(P.Msg.HELLO_REQ, seq, {'client': client})
     resp = json.loads(bytes(self._expect(P.Msg.HELLO_RESP, seq, timeout).payload))
@@ -658,7 +654,6 @@ class JetlinkClient:
                   receive['prepare'] * 1e3, receive['read_wait'] * 1e3, receive['handoff'] * 1e3,
                   gpu_us / 1e3, queue_us / 1e3, total_us / 1e3)
     self.last_output = _whole_output(self.spec, np.frombuffer(msg.payload, np.float32, n, P.INFER_RESP_SIZE), whole)
-    self.last_frame_id = frame_id
     return self.last_output
 
   def _note_rtt(self, frame_id: int, rtt: float, server: float) -> None:
