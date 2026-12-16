@@ -376,14 +376,8 @@ class JoiningModelState:
   @v_ego.setter
   def v_ego(self, value):
     # optional, carState.vEgo, written by a modeld that knows it before every
-    # run(), as frame_drop_ratio is: the large model's hold limits read it
-    # (model_state.HoldRules). It lands on the large model while it drives,
-    # and on the one swapped in (_maybe_swap)
+    # run(), as frame_drop_ratio is: the shadow join reads it (_may_shadow)
     self._v_ego = value
-    if self._active is not self._small:
-      self._active.v_ego = value
-    if self._shadow is not None:
-      self._shadow.v_ego = value
 
   @property
   def steer_deg(self) -> float | None:
@@ -499,7 +493,6 @@ class JoiningModelState:
       t0 = time.monotonic()
       big = self._build(client, spec)
       big.lat_delay = getattr(self._small, 'lat_delay', big.lat_delay)
-      big.v_ego = self._v_ego
       self._log.warning("jetlink: built the large model state in %.0f ms", (time.monotonic() - t0) * 1000)
     except Exception:
       self._log.exception("jetlink: could not bring up the large model, staying small")

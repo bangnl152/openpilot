@@ -245,9 +245,6 @@ class JetlinkModelState:
     # held frames of the proof past its settling frames, all and running
     self._proving_holds = 0
     self._proving_run = 0
-    # the car's speed (m/s), written by modeld before every frame through the
-    # joining model; None until then, which keeps the strict limits
-    self.v_ego: float | None = None
     self.behind: str | None = None
     # whether the last frame published the one before it: the runtime record's
     self.held = False
