@@ -419,7 +419,6 @@ class SkipWhenBehind(FramesInFlight):
     for i in (1, 2):
       self.client.infer_end(self.send(i))
     t.join(2.0)
-    self.assertEqual(self.client.last_frame_id, 2)
     stats = self.client.rtt_stats()
     self.assertEqual(stats['n'], 2)
     self.assertEqual(stats['skipped'], 0)

@@ -50,7 +50,7 @@ import time
 from jetlink import protocol as P
 from jetlink.comma import gadget
 from jetlink.openpilot.interface import WIFI_DIAL
-from jetlink.openpilot import model_state, settings
+from jetlink.openpilot import model_state
 from jetlink.openpilot.model_state import JetlinkModelState
 from jetlink.transport.priority import background_thread
 
@@ -1030,8 +1030,7 @@ def join(parts, cam_w: int, cam_h: int, small) -> JoiningModelState:
     # a host over the LAN cable: the USB limits, a slightly longer proof (model_state.LAN)
     rules = None if link.dial is None else model_state.LAN
     state = JetlinkModelState(client, spec, warp, face=face, log=parts.log, event=op.event,
-                              rules=rules,
-                              pipeline=link.dial is not None and settings.pipelined())
+                              rules=rules)
     # last: its thread has an owner to stop it from here on
     state.ahead = _ahead(ready.get('cameras'), client, warp, (img_w * 2, img_h * 2), parts.log)
     return state
