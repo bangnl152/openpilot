@@ -108,14 +108,26 @@ def test_a_real_beacon_over_udp_is_heard():
 @pytest.mark.parametrize('line, ident', [('auto', None), ('auto:a1b2c3d4', 'a1b2c3d4')])
 def test_auto_dials_the_phone_its_beacons_name(line, ident):
   settings.DIAL_FILE.write_text(line)
-  with mock.patch.object(discovery, 'find', return_value=('192.168.1.50', 5599)) as find:
+  with mock.patch.object(discovery, 'find', return_value=('192.168.1.50', 5599)) as find, \
+       mock.patch.object(settings, '_gateway') as gateway:
     assert settings.wifi_dial() == ('192.168.1.50', 5599)
   assert find.call_args.args[0] == ident
+  gateway.assert_not_called()
 
 
-def test_auto_without_a_beacon_is_not_dialed_elsewhere():
+def test_auto_without_a_beacon_is_the_gateway_on_wlan0():
+  # an iPhone's hotspot sends no beacons; the phone is the gateway there
+  settings.DIAL_FILE.write_text('auto')
+  with mock.patch.object(discovery, 'find', return_value=None), \
+       mock.patch.object(settings, '_gateway', return_value='172.20.10.1') as gateway:
+    assert settings.wifi_dial() == ('172.20.10.1', 5599)
+  assert gateway.call_args.args[0] == settings.AUTO_IFACE
+
+
+def test_auto_with_neither_is_not_dialed_elsewhere():
   settings.DIAL_FILE.write_text('auto:a1b2c3d4')
   with mock.patch.object(discovery, 'find', return_value=None), \
+       mock.patch.object(settings, '_gateway', return_value=None), \
        pytest.raises(ConnectionError, match='a1b2c3d4'):
     settings.wifi_dial()
 
