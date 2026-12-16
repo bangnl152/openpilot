@@ -18,6 +18,7 @@ instead (use_datagrams, protocol.DATAGRAM_MAGIC); everything else stays here.
 from __future__ import annotations
 
 import logging
+import os
 import socket
 import struct
 from collections.abc import Iterator
@@ -54,6 +55,16 @@ class TcpTransport(StreamTransport):
       return CABLE_ADDRESS in (self.sock.getsockname()[0], self.sock.getpeername()[0])
     except OSError:
       return False
+
+  def wired(self) -> bool | None:
+    """Does this connection leave by a wired interface (a LAN cable), not a
+    wireless one? None when the interface cannot be told: the caller then
+    keeps the Wi-Fi rules, as before this was asked."""
+    try:
+      local = self.sock.getsockname()[0]
+    except OSError:
+      return None
+    return wired_address(local)
 
   def link_info(self) -> dict:
     return usb_link_info('cable', udc_speed()) if self.on_the_cable() else {'kind': 'tcp'}
@@ -236,6 +247,49 @@ def tcp_info(raw: bytes) -> dict:
   v = _TCP_INFO.unpack_from(raw)[8:]
   # u32s from tcpi_rto: rtt is the 16th, snd_cwnd the 19th, total_retrans the 24th
   return {'rtt_us': v[15], 'snd_cwnd': v[18], 'total_retrans': v[23]}
+
+
+# SIOCGIFADDR: an interface's primary IPv4 address (linux/sockios.h)
+_SIOCGIFADDR = 0x8915
+
+
+def _ipv4_of(name: str) -> str | None:
+  """`name`'s primary IPv4 address, or None."""
+  import fcntl
+  import struct
+  try:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+      raw = fcntl.ioctl(s.fileno(), _SIOCGIFADDR, struct.pack('256s', name[:15].encode()))
+    return socket.inet_ntoa(raw[20:24])
+  except (OSError, ValueError):
+    return None
+
+
+def interface_of(address: str, names=None, ipv4_of=_ipv4_of) -> str | None:
+  """The interface whose IPv4 address is `address`, or None."""
+  try:
+    names = [n for _, n in socket.if_nameindex()] if names is None else names
+  except OSError:
+    return None
+  for name in names:
+    if ipv4_of(name) == address:
+      return name
+  return None
+
+
+def wireless(name: str, root: str = '/sys/class/net') -> bool:
+  """Is `name` a wireless interface? sysfs gives every 802.11 device a
+  `wireless` (or `phy80211`) entry."""
+  return os.path.exists(os.path.join(root, name, 'wireless')) or os.path.exists(os.path.join(root, name, 'phy80211'))
+
+
+def wired_address(address: str, names=None, ipv4_of=_ipv4_of, root: str = '/sys/class/net') -> bool | None:
+  """Is the local `address` on a wired interface? None when no interface has
+  it, or it is loopback (a bench, not a car)."""
+  name = interface_of(address, names, ipv4_of)
+  if name is None or name == 'lo':
+    return None
+  return not wireless(name, root)
 
 
 def wifi_level(path: str = '/proc/net/wireless', dev: str = 'wlan0') -> int | None:

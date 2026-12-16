@@ -448,6 +448,20 @@ class BuildingOnroad(OpenpilotTest):
     assert client.deadline == link.WIFI_INFERENCE_TIMEOUT
     assert link.INFERENCE_TIMEOUT < link.WIFI_INFERENCE_TIMEOUT < 0.5
 
+  def test_over_a_lan_cable_the_frame_deadline_is_the_usb_one(self):
+    # a wired dial's round trip is a fraction of a frame: a 0.35 s wait only
+    # lets a stalled host publish stale plans for longer
+    self.link.dial = ('10.42.0.2', 5599)
+    self.link.wired = True
+    client, _ = link.open_link(self.parts, self.link)
+    assert client.deadline == link.INFERENCE_TIMEOUT
+
+  def test_only_a_dial_that_is_not_known_wired_is_wifi(self):
+    for dial, wired, wifi in ((None, None, False), (None, True, False), (('h', 1), None, True),
+                              (('h', 1), False, True), (('h', 1), True, False)):
+      self.link.dial, self.link.wired = dial, wired
+      assert link.over_wifi(self.link) is wifi, (dial, wired)
+
   def test_the_join_thread_can_be_stopped_through_the_build(self):
     stop = object()
     link.open_link(self.parts, self.link, should_stop=stop)
