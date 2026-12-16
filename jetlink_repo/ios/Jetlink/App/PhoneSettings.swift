@@ -20,25 +20,17 @@ final class PhoneSettings {
     didSet { defaults.set(developer, forKey: Keys.developer) }
   }
 
-  /// Connect over Wi-Fi: the server listens on `port` for a comma with
-  /// Jetlink set to Wi-Fi, or a bench tool. Shown in Settings without the
-  /// developer settings, in this fork. Off by default, since it listens on
-  /// every network the phone is on.
+  /// Connect over Wi-Fi, a developer setting: the server listens on `port`
+  /// for a comma with Jetlink set to Wi-Fi, or a bench tool. Off by default,
+  /// since it listens on every network the phone is on.
   var overWiFi: Bool {
     didSet { defaults.set(overWiFi, forKey: Keys.overWiFi) }
   }
 
-  /// Does the server listen on `port`? Only with Connect over Wi-Fi on;
-  /// otherwise the phone only dials the comma over the cable.
-  var listening: Bool { overWiFi }
-
-  /// Compress Frames: the server offers to take each frame's image
-  /// compressed, which a comma that can then does. About 2.5 times fewer
-  /// bytes on the link for 5 ms of the comma's CPU a frame, what holds a big
-  /// model over a hotspot. On unless turned off; plain frames are taken either way.
-  var compressFrames: Bool {
-    didSet { defaults.set(compressFrames, forKey: Keys.compressFrames) }
-  }
+  /// Does the server listen on `port`? Only with Connect over Wi-Fi on and the
+  /// developer settings shown; otherwise the phone only dials the comma over
+  /// the cable, which is all driving needs.
+  var listening: Bool { developer && overWiFi }
 
   /// What runs the model. Automatic until one is chosen by hand.
   var device: Processor {
@@ -84,7 +76,6 @@ final class PhoneSettings {
     self.port = port > 0 && port < 65_536 ? UInt16(port) : 5599
     self.developer = defaults.bool(forKey: Keys.developer)
     self.overWiFi = defaults.bool(forKey: Keys.overWiFi)
-    self.compressFrames = defaults.object(forKey: Keys.compressFrames) as? Bool ?? true
     // A device stored before Automatic existed was chosen by hand, and stays.
     self.device = defaults.string(forKey: Keys.device).flatMap(Processor.init(rawValue:)) ?? .automatic
     self.automaticPicks = defaults.dictionary(forKey: Keys.automaticPicks) as? [String: String] ?? [:]
@@ -104,7 +95,6 @@ final class PhoneSettings {
     static let port = "port"
     static let developer = "developer"
     static let overWiFi = "overWiFi"
-    static let compressFrames = "compressFrames"
     static let device = "device"
     static let automaticPicks = "automaticPicks"
     static let keepGPUAwake = "keepGPUAwake"

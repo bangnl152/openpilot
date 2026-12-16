@@ -79,7 +79,7 @@ struct ServerHooksTests {
   func hello() throws {
     let python: Set = [
       "protocol", "backend", "runtime_version", "device", "engine_state", "loaded", "frames_served", "cached_models", "telemetry", "sleep_after",
-      "pick", "fetches", "frame_parts", "frame_codecs",
+      "pick", "fetches", "frame_parts",
     ]
     try serve(hooks: ServerHooks()) { _, client in
       let hello = try client.hello()
@@ -90,12 +90,6 @@ struct ServerHooksTests {
       #expect(hello["fetches"] as? Bool == false)
       // frames may come in parts, ahead of their request
       #expect(hello["frame_parts"] as? Bool == true)
-      // and the image compressed
-      #expect(hello["frame_codecs"] as? [String] == ["zstd-hdelta"])
-    }
-    try serve(hooks: ServerHooks(compressedFrames: false)) { _, client in
-      let hello = try client.hello()
-      #expect(hello["frame_codecs"] == nil)
     }
     let trt = FlakyBackend(describing: ["trt_version": "10.3.0"])
     try serve(hooks: ServerHooks(sleepAfter: 900), backend: trt) { _, client in

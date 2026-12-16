@@ -268,8 +268,6 @@ struct FrameLayout {
   /// INFER_REQ's payload: the request head, the warped frame, the packed floats.
   let requestBytes: Int
   let warpedBytes: Int
-  /// The image's rows: its last axis, which a compressed frame codes row by row.
-  let warpedRow: Int
   /// The driving output, float32 on the wire whatever the engine gives, and
   /// where the engine writes it, which stays put from load to close.
   let outputCount: Int
@@ -281,7 +279,6 @@ struct FrameLayout {
   init(spec: ModelSpec, engine: any Engine) {
     requestBytes = spec.inferReqBytes
     warpedBytes = spec.warpedBytes
-    warpedRow = spec.warpedShape.last ?? 1
     outputCount = spec.outputCount
     outputType = engine.outputs[ModelConstants.drivingOutput]?.type
     output = engine.output(ModelConstants.drivingOutput)

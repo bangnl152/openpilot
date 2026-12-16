@@ -69,7 +69,6 @@ public enum Pinned {
     ("WANT_STATE", 2),
     ("WANT_HIDDEN", 4),
     ("FRAME_PRELOADED", 8),
-    ("COMPRESSED", 16),
     ("PADDED", 128),
   ]
   /// jetlink.protocol.Status

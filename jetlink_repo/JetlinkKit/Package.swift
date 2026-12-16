@@ -52,8 +52,6 @@ let package = Package(
   dependencies: [
     .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0"..<"5.0.0"),
     .package(url: "https://github.com/apple/swift-argument-parser.git", exact: "1.8.2"),
-    // zstd's own package, plain C: decodes the comma's compressed frames everywhere.
-    .package(url: "https://github.com/facebook/zstd.git", exact: "1.5.7"),
   ],
   targets: [
     // os.Logger's shape, where there is no os module.
@@ -94,10 +92,7 @@ let package = Package(
     .target(name: "CUsbfs"),
     .target(
       name: "JetlinkServer",
-      dependencies: [
-        "JetlinkKit", "JetlinkONNX", "JetlinkRegistry", "JetlinkLog", .target(name: "CUsbfs", condition: .when(platforms: linux)),
-        .product(name: "libzstd", package: "zstd"),
-      ]),
+      dependencies: ["JetlinkKit", "JetlinkONNX", "JetlinkRegistry", "JetlinkLog", .target(name: "CUsbfs", condition: .when(platforms: linux))]),
     .target(
       name: "JetlinkORT", dependencies: ["JetlinkKit", "JetlinkONNX", "JetlinkServer", "COrt"],
       linkerSettings: [.linkedFramework("Metal", .when(platforms: apple))]),
@@ -141,9 +136,7 @@ let package = Package(
     // The server's tests run it on onnxruntime's CPU provider, and on LiteRT
     // where $JETLINK_LITERT_DIR has its libraries.
     .testTarget(
-      name: "JetlinkServerTests",
-      dependencies: ["JetlinkServer", "JetlinkORT", "JetlinkLiteRT", "JetlinkTestSupport", .product(name: "libzstd", package: "zstd")],
-      exclude: ["Fixtures"]),
+      name: "JetlinkServerTests", dependencies: ["JetlinkServer", "JetlinkORT", "JetlinkLiteRT", "JetlinkTestSupport"], exclude: ["Fixtures"]),
     // On the fake shim (JL_TRT_FAKE), which jl_trt_fake.h drives.
     .testTarget(
       name: "JetlinkTRTTests", dependencies: ["JetlinkTRT", "CTrt", "JetlinkServer", "JetlinkONNX", "JetlinkTestSupport"],

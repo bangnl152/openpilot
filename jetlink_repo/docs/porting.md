@@ -50,10 +50,8 @@ that ships a prebuilt params library must rebuild it.
 
 `JetlinkLink` is the setting: 0 off, 1 USB (a Jetson, PC, Mac or Android
 phone), 2 iOS (an iPhone or iPad), 3 Wi-Fi (an iPhone's hotspot, for testing:
-set over SSH, never offered in the panels; modeld finds the phone by its
-beacons or as the hotspot's gateway, falling back to 172.20.10.1:5599, or
-dials the server `/data/jetlink_tcp_server` names, and the USB port is left alone;
-see [wifi-hotspot](wifi-hotspot.md)). `JetlinkSpec` must survive a reboot, or
+set over SSH, never offered in the panels; modeld dials 172.20.10.1:5599 and
+the USB port is left alone). `JetlinkSpec` must survive a reboot, or
 every drive rebuilds the model for minutes. These names are `Stock.KEYS`; a
 fork that names them differently sets its own `KEYS` in the adapter.
 
@@ -233,17 +231,6 @@ hand-back stalls a frame or two, so those drops restart the filter's warmup:
 
     if HOOKS.handed_over(model):                # after model.run()
       run_count = 0
-```
-
-Optional, for a phone over Wi-Fi ([wifi-hotspot](wifi-hotspot.md)): the
-car's speed and wheel angle, written the same way before `model.run()`. With
-them the large model allows more held frames below 60 km/h and rejoins
-behind the small model while openpilot is in control; without them it keeps
-the strict limits and waits for a disengaged window. Over USB neither is read:
-
-```python
-    model.v_ego = sm['carState'].vEgo              # before model.run()
-    model.steer_deg = sm['carState'].steeringAngleDeg
 ```
 
 ### The early warp
