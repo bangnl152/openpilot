@@ -1543,6 +1543,25 @@ class AnyForkTest(OpenpilotTest):
         s.run({}, {}, {})
         self.assertIs(joining.JetlinkModelState.call_args.kwargs['rules'], rules)
 
+  def test_on_a_lan_cable_the_large_model_holds_by_the_lan_rules(self):
+    # a wired dial (Link.wired) keeps the USB limits rather than Wi-Fi's
+    opened = link.open_link.return_value
+
+    def wired_open(parts, the_link, *a, **kw):
+      the_link.wired = True
+      return opened
+    link.open_link.side_effect = wired_open
+    self.op.set_mode('wifi')
+    joining.JetlinkModelState.reset_mock()
+    s = joining.join(self.parts, 1928, 1208, fakes.SHAPES[0]()[0])
+    self.addCleanup(JoiningBase._close, s)
+    self.assertTrue(wait_for(lambda s=s: s._joined is not None))
+    s.in_control = False
+    s.run({}, {}, {})
+    self.assertIs(joining.JetlinkModelState.call_args.kwargs['rules'], model_state.LAN)
+    # the shadow join stays: it is how the large model comes back mid-drive
+    self.assertTrue(s._over_wifi)
+
   def test_every_small_model_shape_is_reset_in_place(self):
     for shape in fakes.SHAPES:
       with self.subTest(shape.__name__):

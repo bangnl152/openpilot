@@ -100,6 +100,24 @@ def connect(log, loan, deadline: float | None = None, name: str | None = None, w
   return JetlinkClient.open_borrowed_ffs(loan.mount, loan.udc, bounce=loan.bounce, deadline=deadline, name=name)
 
 
+def _wired(client) -> bool | None:
+  """Whether `client`'s connection leaves by a wired interface; None when its
+  transport cannot say."""
+  try:
+    return client.t.wired()
+  except Exception:
+    return None
+
+
+def over_wifi(link) -> bool:
+  """Does `link` dial over Wi-Fi, where the round trip sits near the hold line?
+  A wired network link (a LAN cable) is held to the USB deadline and rules:
+  its round trip is a fraction of a frame (24 ms, 4 of them the link, against
+  a phone hotspot's 47), and the loose Wi-Fi rules only let a stalled host
+  keep publishing stale plans for longer."""
+  return link.dial is not None and not getattr(link, 'wired', None)
+
+
 class Link:
   """modeld's end of the gadget: the lease, and the client that rides on it.
 
@@ -119,6 +137,10 @@ class Link:
     self.dial = dial
     self.client = None
     self.loan = None
+    # over the network: whether the last dial left by a wired interface (a
+    # LAN cable to a Jetson or a phone's hub) rather than Wi-Fi; None unknown.
+    # A wired link keeps the USB deadline and hold rules (open_link, joining)
+    self.wired: bool | None = None
     self._lock = threading.Lock()
     self._abandoned = False
     # the last host whose route was tuned, and when (_tune)
@@ -138,7 +160,9 @@ class Link:
       self._tune(host)
       self.client = JetlinkClient.open_tcp(host, port, connect_timeout=DIAL_TIMEOUT, deadline=FRAME_TIMEOUT,
                                            name=self.name)
-      self.log.warning("jetlink: dialed the phone at %s:%d over Wi-Fi", host, port)
+      self.wired = _wired(self.client)
+      self.log.warning("jetlink: dialed the phone at %s:%d over %s", host, port,
+                       'LAN' if self.wired else 'Wi-Fi')
     elif self.client is None:
       from jetlink.comma import lending
       self.client = connect(self.log, name=self.name, loan=self._borrow(deadline),
@@ -430,7 +454,7 @@ def open_link(parts, link: Link, should_stop=None):
     # that has never seen this model builds it, 102 to 294 s
     spec = ensure(parts, client, sha256, nbytes, path, progress=parts.progress.report_with_eta,
                   should_stop=should_stop, ref=selected.get('ref'), fetch=standin is None)
-    client.deadline = INFERENCE_TIMEOUT if link.dial is None else WIFI_INFERENCE_TIMEOUT
+    client.deadline = WIFI_INFERENCE_TIMEOUT if over_wifi(link) else INFERENCE_TIMEOUT
     return client, spec
   except EngineMissing as e:
     # neither end has the bytes. Fetching them is a provisioning run's job;

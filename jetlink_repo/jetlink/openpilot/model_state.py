@@ -133,6 +133,18 @@ WIFI = HoldRules(settling=40, proving=55, proving_allowed=3, proving_in_a_row=3,
                  one_late_is_on_time=True)
 
 
+# A wired network link (a Jetson or a phone on a LAN cable): the USB limits
+# while driving, at every speed (5 held in a row, 20 in 10 s), since its round
+# trip is far under HOLD_FRAME and a hold there is a stall, not a tail. The
+# proof is a little longer than USB's and allows a single held frame, for a
+# retransmit on the cable; slow_speed stays only for the shadow join's
+# straight-wheel test. Measured on a VF9: rtt p50 24 ms, p99 25-30 ms, 15 held
+# frames in 19 minutes, at most 2 in a row
+LAN = HoldRules(settling=10, proving=30, proving_allowed=1, proving_in_a_row=2, in_a_row=HOLDS_IN_A_ROW,
+                allowed=HOLDS_ALLOWED, slow_speed=60 / 3.6, in_a_row_slow=HOLDS_IN_A_ROW, allowed_slow=HOLDS_ALLOWED,
+                one_late_is_on_time=False)
+
+
 def strict() -> HoldRules:
   """The module's constants as HoldRules, read now (tests patch them)."""
   return HoldRules(settling=SETTLING_FRAMES, proving=PROVING_FRAMES, proving_allowed=0, proving_in_a_row=1,
