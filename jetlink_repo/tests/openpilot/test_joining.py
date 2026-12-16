@@ -1531,8 +1531,8 @@ class AnyForkTest(OpenpilotTest):
         self.assertEqual(s._over_wifi, dial is not None)
         link.open_link.reset_mock()
 
-  def test_on_wifi_the_large_model_holds_by_the_wifi_rules(self):
-    for mode, rules in (('wifi', model_state.WIFI), ('usb', None)):
+  def test_on_the_network_the_large_model_holds_by_the_lan_rules(self):
+    for mode, rules in (('wifi', model_state.LAN), ('usb', None)):
       with self.subTest(mode):
         self.op.set_mode(mode)
         joining.JetlinkModelState.reset_mock()
@@ -1542,25 +1542,6 @@ class AnyForkTest(OpenpilotTest):
         s.in_control = False
         s.run({}, {}, {})
         self.assertIs(joining.JetlinkModelState.call_args.kwargs['rules'], rules)
-
-  def test_on_a_lan_cable_the_large_model_holds_by_the_lan_rules(self):
-    # a wired dial (Link.wired) keeps the USB limits rather than Wi-Fi's
-    opened = link.open_link.return_value
-
-    def wired_open(parts, the_link, *a, **kw):
-      the_link.wired = True
-      return opened
-    link.open_link.side_effect = wired_open
-    self.op.set_mode('wifi')
-    joining.JetlinkModelState.reset_mock()
-    s = joining.join(self.parts, 1928, 1208, fakes.SHAPES[0]()[0])
-    self.addCleanup(JoiningBase._close, s)
-    self.assertTrue(wait_for(lambda s=s: s._joined is not None))
-    s.in_control = False
-    s.run({}, {}, {})
-    self.assertIs(joining.JetlinkModelState.call_args.kwargs['rules'], model_state.LAN)
-    # the shadow join stays: it is how the large model comes back mid-drive
-    self.assertTrue(s._over_wifi)
 
   def test_every_small_model_shape_is_reset_in_place(self):
     for shape in fakes.SHAPES:
@@ -1634,7 +1615,7 @@ class FakeSplitModel(FakeModel):
     self.fail_at = None
     self.ended = 0
     self.v_ego = None
-    self.rules = model_state.WIFI
+    self.rules = model_state.LAN
     self.curvature = 0.001   # what its output asks for (1/m)
     self.ends = []           # each end()'s unused, in order
     self.answers = True      # does an end() leave the client an output to hold
@@ -1657,7 +1638,7 @@ class FakeSplitModel(FakeModel):
     return {'from': self.name, 'desired_curvature': np.array([[self.curvature]])}
 
 
-PROOF = model_state.WIFI.proving
+PROOF = model_state.LAN.proving
 
 
 class ShadowBase(JoiningBase):
@@ -1701,15 +1682,6 @@ class ShadowTest(ShadowBase):
     self.assertEqual(self.frame(), 'big')
     self.assertTrue(self.s.chestnut)
     self.assertEqual(self.s.handovers, 1)
-
-  def test_shadow_frames_compress_fast_and_driving_ones_do_not(self):
-    self.big.client.fast_encode = False
-    self.frame()
-    self.assertTrue(self.big.client.fast_encode, 'behind the small model')
-    for _ in range(PROOF):
-      self.frame()
-    self.assertIs(self.s._active, self.big)
-    self.assertFalse(self.big.client.fast_encode, 'driving')
 
   def test_health_goes_out_with_the_small_models_frame(self):
     enqueued = mock.Mock()

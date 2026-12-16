@@ -88,33 +88,14 @@ MAX_PLAN_AGE = 12
 
 @dataclass(frozen=True)
 class HoldRules:
-  """When held frames say the large model is behind, for a link whose round
-  trip sits at HOLD_FRAME rather than well under it: a phone over its Wi-Fi
-  hotspot, where about one frame in five came back past it while the model
-  itself ran in 24 ms. The joining model passes WIFI to a large model it
-  dials over the network; None is the module's constants above, unchanged.
+  """When held frames say the large model is behind, for a host the comma
+  dials over a LAN cable (a Jetson, or a phone on a hub). None is the
+  module's constants above, unchanged (USB).
 
-  - `settling`, `proving`: as SETTLING_FRAMES and PROVING_FRAMES. A phone
-    over a hotspot answers the first frame after an idle wait in 52-97 ms and
-    the next ones just past HOLD_FRAME while it catches up after the reset;
-    with 3 and 20, every join handed back by frame 26. Joins happen only
-    while nothing is in control, so a longer warm-up is a plan nobody drives
-    on, and the 15 strict frames after it still prove the host.
+  - `settling`, `proving`: as SETTLING_FRAMES and PROVING_FRAMES.
   - `proving_allowed`, `proving_in_a_row`: held frames the proof past
-    `settling` may make, all told and running. With a fifth of frames held,
-    a proof that allowed none passed about 3 % of the time.
-  - below `slow_speed` (m/s, as modeld writes v_ego) `in_a_row_slow` and
-    `allowed_slow` stand in for HOLDS_IN_A_ROW and HOLDS_ALLOWED: a plan 0.6 s
-    old moves the car 10 m at 60 km/h, and the 10 s plan dwarfs it. An
-    unknown speed is the strict limit.
-  - `one_late_is_on_time`: a held frame whose plan is one frame old (the
-    previous frame's reply, read late) is not a hold. Over a hotspot more
-    than half the frames come back that way, the round trip at 38-41 ms
-    against the 36-38 ms left of HOLD_FRAME after the warp and the send.
-    Such a plan was 0.006 m/s^2 of lateral acceleration from the frame's own
-    answer at the median and 0.22 at the 99th percentile below 60 km/h, 0.06
-    above; a plan two or more frames old, or one whose age is unknown,
-    counts as before.
+    `settling` may make, all told and running.
+  - `in_a_row`, `allowed`: as HOLDS_IN_A_ROW and HOLDS_ALLOWED.
   """
   settling: int
   proving: int
@@ -122,34 +103,21 @@ class HoldRules:
   proving_in_a_row: int
   in_a_row: int
   allowed: int
-  slow_speed: float
-  in_a_row_slow: int
-  allowed_slow: int
-  one_late_is_on_time: bool
 
 
-WIFI = HoldRules(settling=40, proving=55, proving_allowed=3, proving_in_a_row=3, in_a_row=HOLDS_IN_A_ROW,
-                 allowed=HOLDS_ALLOWED, slow_speed=60 / 3.6, in_a_row_slow=12, allowed_slow=100,
-                 one_late_is_on_time=True)
-
-
-# A wired network link (a Jetson or a phone on a LAN cable): the USB limits
-# while driving, at every speed (5 held in a row, 20 in 10 s), since its round
-# trip is far under HOLD_FRAME and a hold there is a stall, not a tail. The
-# proof is a little longer than USB's and allows a single held frame, for a
-# retransmit on the cable; slow_speed stays only for the shadow join's
-# straight-wheel test. Measured on a VF9: rtt p50 24 ms, p99 25-30 ms, 15 held
-# frames in 19 minutes, at most 2 in a row
+# A LAN cable: the USB limits while driving (5 held in a row, 20 in 10 s),
+# since its round trip is far under HOLD_FRAME and a hold there is a stall,
+# not a tail. The proof is a little longer than USB's and allows a single
+# held frame, for a retransmit on the cable. Measured on a VF9 with a Jetson:
+# rtt p50 24 ms, p99 25-30 ms, 15 held frames in 19 minutes, at most 2 in a row
 LAN = HoldRules(settling=10, proving=30, proving_allowed=1, proving_in_a_row=2, in_a_row=HOLDS_IN_A_ROW,
-                allowed=HOLDS_ALLOWED, slow_speed=60 / 3.6, in_a_row_slow=HOLDS_IN_A_ROW, allowed_slow=HOLDS_ALLOWED,
-                one_late_is_on_time=False)
+                allowed=HOLDS_ALLOWED)
 
 
 def strict() -> HoldRules:
   """The module's constants as HoldRules, read now (tests patch them)."""
   return HoldRules(settling=SETTLING_FRAMES, proving=PROVING_FRAMES, proving_allowed=0, proving_in_a_row=1,
-                   in_a_row=HOLDS_IN_A_ROW, allowed=HOLDS_ALLOWED, slow_speed=0.0, in_a_row_slow=HOLDS_IN_A_ROW,
-                   allowed_slow=HOLDS_ALLOWED, one_late_is_on_time=False)
+                   in_a_row=HOLDS_IN_A_ROW, allowed=HOLDS_ALLOWED)
 
 
 # frames between asks for the server's telemetry, which rides on the response:
@@ -339,20 +307,19 @@ class JetlinkModelState:
     send = getattr(self.client.t, 'last_send', None)
     if send:
       self._event("jetlinkSend", nonce=self.client.nonce, frame=self._frame_id, totals=self.client.t.send_totals.copy(),
-                  **send, **getattr(self.client, 'codec_stats', dict)())
+                  **send)
 
   def _log_rtt(self) -> None:
     """Every RTT_LOG_PERIOD, one line of the round trips of the frames
     answered in it, the server's time and the link's apart, with frames
-    skipped and lost and the codec's numbers: on a phone over Wi-Fi, the
-    link's share is what decides how many frames are held."""
+    skipped and lost, and the socket's retransmits: what a stall on the
+    link lines up with."""
     now = time.monotonic()
     if now - self._last_rtt_logged < RTT_LOG_PERIOD:
       return
     self._last_rtt_logged = now
     stats = getattr(self.client, 'rtt_stats', dict)()
     if stats:
-      stats.update(getattr(self.client, 'codec_stats', dict)())
       stats.update(getattr(self.client.t, 'radio_stats', dict)())
       self._log.warning("jetlink: rtt %s", ' '.join(f'{k}={v}' for k, v in stats.items()))
 
@@ -472,7 +439,7 @@ class JetlinkModelState:
         raise
     t4 = time.perf_counter()
     held = self.held = model_output is None
-    self.behind = self._note_hold(held, self._plan_age(held))
+    self.behind = self._note_hold(held)
     self.trips.record(t4 - frame.t0, self.client.last_timings[2])
     if held and self.client.last_output is None:
       # unused, and nothing back yet: its reply is read by the next frame's drain
@@ -496,7 +463,7 @@ class JetlinkModelState:
     age = None if answered is None else max(0, self._frame_id - answered)
     held = self.held = age is None or age >= 2
     self.plan_age = 1 if age is None else min(max(age, 1), MAX_PLAN_AGE)
-    self.behind = self._note_hold(held, age)
+    self.behind = self._note_hold(held)
     self.trips.record(t4 - frame.t0, self.client.last_timings[2])
     return self._published(frame, held, None, waiting_from, t4, pipelined=True)
 
@@ -550,15 +517,7 @@ class JetlinkModelState:
     """What is left of the hold for `frame`, from its warp's start."""
     return HOLD_FRAME - (time.perf_counter() - frame.t0)
 
-  def _plan_age(self, held: bool) -> int | None:
-    """How many frames old the plan this frame publishes is: 0 on time, None
-    when held and the client cannot tell."""
-    if not held:
-      return 0
-    answered = getattr(self.client, 'last_frame_id', None)
-    return None if answered is None else max(0, self._frame_id - answered)
-
-  def _note_hold(self, held: bool, age: int | None = None) -> str | None:
+  def _note_hold(self, held: bool) -> str | None:
     """Why the large model should hand back after this frame, if it should:
     a held frame among its first PROVING_FRAMES past SETTLING_FRAMES,
     HOLDS_IN_A_ROW held frames running, or more than HOLDS_ALLOWED in
@@ -570,10 +529,6 @@ class JetlinkModelState:
       return None
     self.trips.held += 1
     rules = self.rules or strict()
-    if rules.one_late_is_on_time and age is not None and age <= 1:
-      self._holds_in_a_row = 0
-      self._proving_run = 0
-      return None
     now = time.monotonic()
     self._holds.append(now)
     while now - self._holds[0] > HOLD_WINDOW:
@@ -587,19 +542,12 @@ class JetlinkModelState:
       if self._proving_holds > rules.proving_allowed or self._proving_run >= rules.proving_in_a_row:
         return f'held frame {self._frame_id} of the first {rules.proving}'
       return None
-    in_a_row, allowed = self._hold_limits(rules)
+    in_a_row, allowed = rules.in_a_row, rules.allowed
     if self._holds_in_a_row >= in_a_row:
       return f'held {self._holds_in_a_row} frames in a row'
     if len(self._holds) > allowed:
       return f'held {len(self._holds)} frames in {HOLD_WINDOW:.0f} s'
     return None
-
-  def _hold_limits(self, rules: HoldRules) -> tuple[int, int]:
-    """(held frames in a row, held frames in HOLD_WINDOW) allowed at this speed."""
-    v = self.v_ego
-    if v is not None and v < rules.slow_speed:
-      return rules.in_a_row_slow, rules.allowed_slow
-    return rules.in_a_row, rules.allowed
 
   def _outputs(self, model_output: np.ndarray) -> dict[str, np.ndarray]:
     """The output as modeld reads it. An array parsed before (a held frame's)

@@ -473,18 +473,15 @@ class TestTelemetry(ModelStateTest):
     client.t.send_totals['messages'] += 1
     self.assertEqual(sends[0]['totals']['messages'], 100)
 
-  def test_the_codec_and_the_round_trips_go_to_the_log(self):
+  def test_the_round_trips_go_to_the_log(self):
     client = FakeClient()
     client.last_state = {'gpu_temp': 51.0}
     client.t.last_send = {'submit_ms': 3.0}
     client.t.send_totals = {'messages': 1}
-    client.codec_stats = lambda: {'codec': 'zstd-hdelta', 'codec_ratio': 2.5}
     client.rtt_stats = lambda: {'n': 20, 'rtt_p50': 41.0}
     with mock.patch.object(model_state, 'RTT_LOG_PERIOD', 0.0):
       self.run_frames(STATEFUL, n=2, client=client)
-    sends = [fields for name, fields in self.events if name == 'jetlinkSend']
-    self.assertEqual(sends[0]['codec_ratio'], 2.5)
-    self.assertTrue(self.log.has('jetlink: rtt n=20 rtt_p50=41.0 codec=zstd-hdelta codec_ratio=2.5'))
+    self.assertTrue(self.log.has('jetlink: rtt n=20 rtt_p50=41.0'))
 
   def test_nothing_back_yet_is_nothing_logged(self):
     self.run_frames(STATEFUL, n=4)
@@ -663,16 +660,14 @@ class TellingClient(FakeClient):
     return taken
 
 
-class TestWifiRules(ModelStateTest):
-  """model_state.WIFI: the hold rules for a phone over its hotspot, whose
-  round trip sits at HOLD_FRAME."""
+class TestLanRules(ModelStateTest):
+  """model_state.LAN: the hold rules for a host on the comma's LAN cable,
+  whose round trip is far under HOLD_FRAME: USB's limits, a longer proof."""
 
-  def driving(self, n: int, *, late=frozenset(), keep=frozenset(), v_ego=None, rules=model_state.WIFI):
-    """`n` frames under `rules`; `late` replies come by the next frame's
-    drain (a plan one frame old), `keep` ones never. What `behind` said after
-    each frame, and the state."""
+  def driving(self, n: int, *, keep=frozenset(), v_ego=None, rules=model_state.LAN):
+    """`n` frames under `rules`; `keep` replies never come. What `behind`
+    said after each frame, and the state."""
     client = TellingClient()
-    client.late = set(late)
     client.keep = set(keep)
     state = self.make(spec_for(STATEFUL), client)
     state.rules = rules
@@ -688,72 +683,32 @@ class TestWifiRules(ModelStateTest):
     self.assertIsNone(state.rules)
     self.assertEqual(model_state.strict().proving, model_state.PROVING_FRAMES)
 
-  def test_a_phone_warming_up_is_not_behind(self):
-    # frames 2-6 held after an idle wait, then on time: every join handed back
-    # at frame 4 when only 3 settled
-    n = model_state.WIFI.proving + 5
-    self.assertEqual(self.driving(n, keep={2, 3, 4, 5, 6})[0], [None] * n)
+  def test_holds_while_settling_are_not_behind(self):
+    n = model_state.LAN.proving + 5
+    settling = set(range(2, model_state.LAN.settling + 1))
+    self.assertEqual(self.driving(n, keep=settling)[0], [None] * n)
 
-  # Under WIFI the first frame of a run of held frames publishes a plan one
-  # frame old and is no hold: a run of n held frames counts n - 1.
+  def test_one_hold_in_the_proof_is_forgiven_but_not_a_second(self):
+    k = model_state.LAN.settling + 2
+    n = model_state.LAN.proving + 5
+    self.assertEqual(self.driving(n, keep={k})[0], [None] * n)
+    behind = self.driving(k + 4, keep={k, k + 4})[0]
+    self.assertEqual(behind[:-1], [None] * (k + 3))
+    self.assertEqual(behind[-1], f'held frame {k + 4} of the first {model_state.LAN.proving}')
 
-  def test_a_few_holds_in_the_proof_are_forgiven_but_not_one_more(self):
-    k, allowed = model_state.WIFI.settling, model_state.WIFI.proving_allowed
-    pairs = [(k + 2 + 4 * i, k + 3 + 4 * i) for i in range(allowed + 1)]
-    forgiven = {f for pair in pairs[:allowed] for f in pair}
-    n = model_state.WIFI.proving + 5
-    self.assertEqual(self.driving(n, keep=forgiven)[0], [None] * n)
-    last = pairs[allowed][1]
-    behind = self.driving(last, keep=forgiven | set(pairs[allowed]))[0]
-    self.assertEqual(behind[:-1], [None] * (last - 1))
-    self.assertEqual(behind[-1], f'held frame {last} of the first {model_state.WIFI.proving}')
+  def test_two_holds_in_a_row_in_the_proof_are_behind(self):
+    k = model_state.LAN.settling + 4
+    behind = self.driving(k + 1, keep={k, k + 1})[0]
+    self.assertEqual(behind[-1], f'held frame {k + 1} of the first {model_state.LAN.proving}')
 
-  def test_holds_in_a_row_in_the_proof_are_behind(self):
-    k, run = model_state.WIFI.settling + 4, model_state.WIFI.proving_in_a_row
-    last = k + run
-    behind = self.driving(last, keep=set(range(k, last + 1)))[0]
-    self.assertEqual(behind[:-1], [None] * (last - 1))
-    self.assertEqual(behind[-1], f'held frame {last} of the first {model_state.WIFI.proving}')
-
-  def test_below_60_more_holds_in_a_row_are_allowed(self):
-    start = model_state.WIFI.proving + 1
-    slow = model_state.WIFI.in_a_row_slow
-    last = start + slow
-    behind, _ = self.driving(last, keep=set(range(start, last + 1)), v_ego=10.0)
-    self.assertEqual(behind[:-1], [None] * (last - 1), 'past the strict run, still driving')
-    self.assertEqual(behind[-1], f'held {slow} frames in a row')
-
-  def test_at_60_and_over_and_unknown_the_strict_run_holds(self):
-    start, strict = model_state.WIFI.proving + 1, model_state.WIFI.in_a_row
-    last = start + strict
-    for v in (60 / 3.6, None):
+  def test_after_the_proof_the_usb_run_holds_at_every_speed(self):
+    start, run = model_state.LAN.proving + 1, model_state.HOLDS_IN_A_ROW
+    last = start + run - 1
+    for v in (10.0, 60 / 3.6, None):
       with self.subTest(v_ego=v):
         behind, _ = self.driving(last, keep=set(range(start, last + 1)), v_ego=v)
-        self.assertEqual(behind[-1], f'held {strict} frames in a row')
-
-  def test_plans_one_frame_old_are_not_holds(self):
-    # over half the replies back one frame late, read by the next frame's
-    # drain: the plan published is one frame old, every frame
-    n = model_state.WIFI.proving + 3 * model_state.WIFI.allowed_slow
-    behind, state = self.driving(n, late=set(range(2, n + 1)), v_ego=25.0)
-    self.assertEqual(behind, [None] * n)
-    self.assertEqual(state.trips.held, n - 1, 'still counted as held for the leave')
-
-  def test_without_the_rule_the_same_plans_are_holds(self):
-    n = 1 + model_state.HOLDS_IN_A_ROW
-    rules = dataclasses.replace(model_state.WIFI, settling=0, proving=0, one_late_is_on_time=False)
-    behind, _ = self.driving(n, late=set(range(2, n + 1)), v_ego=25.0, rules=rules)
-    self.assertEqual(behind[-1], f'held {model_state.HOLDS_IN_A_ROW} frames in a row')
-
-  def test_a_plan_whose_age_is_unknown_is_a_hold(self):
-    n = 1 + model_state.HOLDS_IN_A_ROW
-    client = FakeClient()   # no last_frame_id
-    client.late = set(range(2, n + 1))
-    state = self.make(spec_for(STATEFUL), client)
-    state.rules = dataclasses.replace(model_state.WIFI, settling=0, proving=0)
-    for _ in range(n):
-      self.frames(state, 1)
-    self.assertEqual(state.behind, f'held {model_state.HOLDS_IN_A_ROW} frames in a row')
+        self.assertEqual(behind[:-1], [None] * (last - 1))
+        self.assertEqual(behind[-1], f'held {run} frames in a row')
 
 
 class TestUnused(ModelStateTest):
@@ -792,7 +747,7 @@ class TestPipelined(ModelStateTest):
     client = TellingClient()
     state = model_state.JetlinkModelState(client, spec_for(STATEFUL), FakeWarp(np.zeros(np.prod(spec_for(STATEFUL).warped_shape), np.uint8)),
                                           face=face, log=self.log, event=lambda name, **fields: None,
-                                          rules=model_state.WIFI, pipeline=True)
+                                          rules=model_state.LAN, pipeline=True)
     return state, client
 
   def test_off_by_default(self):

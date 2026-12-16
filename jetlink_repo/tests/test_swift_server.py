@@ -33,7 +33,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from jetlink import codec
 from jetlink import protocol as P
 from jetlink.client import EngineMissing, JetlinkClient
 from jetlink.queues import PolicyQueues
@@ -464,46 +463,6 @@ def test_the_hello_says_frames_may_come_in_parts(server):
     assert client.frame_parts is True
   finally:
     client.close()
-
-
-@pytest.mark.skipif(not codec.available(), reason='needs zstandard')
-def test_compressed_frames_give_the_outputs_plain_ones_do(server):
-  """The server offers codec.CODEC; the client then sends every image
-  compressed, and the outputs are the graph's as for plain frames. A client
-  told not to sends them plain to the same server, which takes both."""
-  frames = queued_frames(6, seed=5)
-  want = queued_reference(frames)
-  server.provision(QUEUED)
-  spec = spec_of(QUEUED)
-  for allow in (True, False):
-    client = server.connect()
-    try:
-      client.allow_compression = allow
-      assert codec.CODEC in client.hello(timeout=5)['frame_codecs']
-      client.ensure_engine(spec.sha256, spec.nbytes, onnx_path=None, build_timeout=60.0)
-      assert client.compress is allow
-      outs = run(client, frames)
-      assert bool(client.codec_stats()) is allow
-    finally:
-      client.close()
-    for got, w in zip(outs, want, strict=True):
-      close_enough(outside(got, client.spec), outside(w, client.spec), atol=0.02)
-
-
-@pytest.mark.skipif(not codec.available(), reason='needs zstandard')
-def test_a_compressed_frame_that_does_not_decode_is_a_bad_shape(queued):
-  """A broken encoding is the client's mistake, answered as one; the session goes on."""
-  spec = queued.spec
-  warped, packed = queued_frames(1)[0]
-  encoder = codec.FrameEncoder(spec.warped_shape)
-  head, *chunks = encoder.encode(warped)
-  encoder.close()
-  for bad in (head + b''.join(chunks)[:-3], head[:4], b'\x00' * 12 + b''.join(chunks)):
-    status, _ = raw_infer(queued, bad, packed, 1, P.Flag.COMPRESSED)
-    assert status == P.Status.BAD_SHAPE
-  status, _ = raw_infer(queued, b''.join([head, *chunks]), packed, 2, P.Flag.COMPRESSED | P.Flag.RESET_QUEUES)
-  assert status == P.Status.OK
-  assert not queued.dead
 
 
 def test_a_queued_model_takes_a_frame_in_parts_too(queued):
