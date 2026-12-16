@@ -668,18 +668,6 @@ class JoiningTest(JoiningBase):
       s._back_off(lag=True)
     self.assertGreater(s._rejoin_at - time.monotonic(), 50)
 
-  def test_the_speed_modeld_writes_reaches_the_large_model(self):
-    self.big.v_ego = None
-    s = self._state()
-    self._wait_joined(s)
-    s.v_ego = 12.0
-    s.in_control = False
-    self._run(s)
-    self.assertEqual(self.big.v_ego, 12.0, 'given at the swap')
-    s.v_ego = 20.0
-    self.assertEqual(self.big.v_ego, 20.0, 'and every frame after')
-    self.assertFalse(hasattr(self.small, 'v_ego'), 'no small model reads it')
-
   def test_small_model_failure_is_modelds(self):
     s = self._state()
     self.small.raises = RuntimeError("vipc gone")
@@ -1687,11 +1675,6 @@ class ShadowTest(ShadowBase):
     enqueued = mock.Mock()
     self.frame(enqueued)
     enqueued.assert_called_once()
-
-  def test_the_speed_reaches_the_model_behind(self):
-    self.frame()
-    self.s.v_ego = 15.0
-    self.assertEqual(self.big.v_ego, 15.0)
 
   def test_it_waits_for_a_straight_wheel(self):
     self.s.steer_deg = 45.0

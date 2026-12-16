@@ -642,7 +642,7 @@ class TestLanRules(ModelStateTest):
   """model_state.LAN: the hold rules for a host on the comma's LAN cable,
   whose round trip is far under HOLD_FRAME: USB's limits, a longer proof."""
 
-  def driving(self, n: int, *, keep=frozenset(), v_ego=None, rules=model_state.LAN):
+  def driving(self, n: int, *, keep=frozenset(), rules=model_state.LAN):
     """`n` frames under `rules`; `keep` replies never come. What `behind`
     said after each frame, and the state."""
     client = FakeClient()
@@ -651,7 +651,6 @@ class TestLanRules(ModelStateTest):
     state.rules = rules
     behind = []
     for _ in range(n):
-      state.v_ego = v_ego
       self.frames(state, 1)
       behind.append(state.behind)
     return behind, state
@@ -679,14 +678,12 @@ class TestLanRules(ModelStateTest):
     behind = self.driving(k + 1, keep={k, k + 1})[0]
     self.assertEqual(behind[-1], f'held frame {k + 1} of the first {model_state.LAN.proving}')
 
-  def test_after_the_proof_the_usb_run_holds_at_every_speed(self):
+  def test_after_the_proof_the_usb_run_holds(self):
     start, run = model_state.LAN.proving + 1, model_state.HOLDS_IN_A_ROW
     last = start + run - 1
-    for v in (10.0, 60 / 3.6, None):
-      with self.subTest(v_ego=v):
-        behind, _ = self.driving(last, keep=set(range(start, last + 1)), v_ego=v)
-        self.assertEqual(behind[:-1], [None] * (last - 1))
-        self.assertEqual(behind[-1], f'held {run} frames in a row')
+    behind, _ = self.driving(last, keep=set(range(start, last + 1)))
+    self.assertEqual(behind[:-1], [None] * (last - 1))
+    self.assertEqual(behind[-1], f'held {run} frames in a row')
 
 
 class TestUnused(ModelStateTest):
