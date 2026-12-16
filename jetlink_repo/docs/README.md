@@ -10,7 +10,6 @@ the guides give zoompilot's steps and settings.
 - [Mac](macos-app.md)
 - [Linux PC](linux-pc.md)
 - [iPhone and iPad](iphone-app.md)
-  ([over its Wi-Fi hotspot](wifi-hotspot.md), no cable)
 - [Android (experimental)](android-app.md)
 
 ## After setup

@@ -33,9 +33,6 @@ public struct ServerHooks: Sendable {
   /// After a frame answered INFER_FAILED for an error the backend marks fatal
   /// (`FatalEngineError`): the daemon exits 3 and systemd restarts it.
   public var fatal: (@Sendable (any Error) -> Void)?
-  /// Offer FrameDecoder.codec in HELLO_RESP's `frame_codecs`, so a comma that
-  /// can compresses each frame's image. Plain frames are taken either way.
-  public var compressedFrames: Bool
 
   public init(
     telemetry: @escaping @Sendable () -> [String: Any] = { [:] },
@@ -43,8 +40,7 @@ public struct ServerHooks: Sendable {
     sleepAfter: Double = 0,
     gadgetIdle: (@Sendable (GadgetIdleEvent) -> Bool)? = nil,
     shutdown: (@Sendable (_ reason: String) -> (@Sendable () -> Void)?)? = nil,
-    fatal: (@Sendable (any Error) -> Void)? = nil,
-    compressedFrames: Bool = true
+    fatal: (@Sendable (any Error) -> Void)? = nil
   ) {
     self.telemetry = telemetry
     self.thermal = thermal
@@ -52,6 +48,5 @@ public struct ServerHooks: Sendable {
     self.gadgetIdle = gadgetIdle
     self.shutdown = shutdown
     self.fatal = fatal
-    self.compressedFrames = compressedFrames
   }
 }

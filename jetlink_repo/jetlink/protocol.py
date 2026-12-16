@@ -108,8 +108,6 @@ class Flag(IntEnum):
                           # a caller logging the whole output vector. 64 KB more
                           # on the big models; nothing else needs it.
   FRAME_PRELOADED = 1 << 3  # on INFER_REQ: the frame came as FRAME_PARTs; no image in the payload
-  COMPRESSED = 1 << 4     # on INFER_REQ: the image is zstd-hdelta-encoded (a phone's app offers it in
-                          # HELLO_RESP's frame_codecs); kept for the app's server, the comma never sets it
   PADDED = 1 << 7         # one pad byte follows the payload; see PACKET_MULTIPLE
 
 

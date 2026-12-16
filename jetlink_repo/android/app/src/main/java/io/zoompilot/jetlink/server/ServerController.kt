@@ -90,11 +90,9 @@ class ServerController(private val context: Context, private val scope: Coroutin
         put("keep_alive", settings.keepNpuAwake)
         put("keep_cpu_warm", settings.keepCpuAwake)
         put("port", settings.port)
-        // A comma set to Wi-Fi dials the server on this port (the phone's
-        // hotspot, or a network both are on); bench tools reach it over Wi-Fi
-        // or `adb forward`. Over USB the comma needs neither.
-        put("listen", settings.listening)
-        put("compress_frames", settings.compressFrames)
+        // Bench tools reach the server over Wi-Fi or `adb forward`; the comma
+        // comes over USB.
+        put("listen", settings.developer)
         put("usb", true)
         put("preload", true)
         put("chip", Chip.model)

@@ -44,13 +44,6 @@ final class Session: @unchecked Sendable {
   /// the telemetry when asked for.
   private let parts: UnsafeMutablePointer<UnsafeRawBufferPointer>
   private static let maxParts = 4
-  /// A compressed frame's image, decoded here before staging, and what the
-  /// log says of such frames now and then.
-  private let decoder = FrameDecoder()
-  private var image: UnsafeMutableRawPointer?
-  private var imageCapacity = 0
-  private var codecStats = CodecStats()
-  private var codecLine: String?
 
   init(transport: any MessageLink, host: EngineHost) {
     self.transport = transport
@@ -67,7 +60,6 @@ final class Session: @unchecked Sendable {
     outputBuffer.deallocate()
     responseHead.deallocate()
     parts.deallocate()
-    image?.deallocate()
   }
 
   var peer: String { transport.peer }
@@ -364,11 +356,6 @@ final class Session: @unchecked Sendable {
       // sends them only to a server that says so.
       "frame_parts": true,
     ]
-    // The image may come compressed (Flag.compressed): a comma compresses
-    // only for a server that lists the codec here.
-    if host.hooks.compressedFrames {
-      response["frame_codecs"] = [FrameDecoder.codec]
-    }
     for (key, value) in host.backend.describe() {
       response[key] = value
     }
@@ -508,10 +495,6 @@ final class Session: @unchecked Sendable {
       )
     }
     host.frameStats.record(totalUs: reply.totalUs, gpuUs: reply.gpuUs, queueUs: reply.queueUs, sendUs: sendUs)
-    if let line = codecLine {
-      codecLine = nil
-      log.info("\(line)")
-    }
   }
 
   /// What an INFER_RESP says; the outputs are in `outputBuffer`.
@@ -571,15 +554,8 @@ final class Session: @unchecked Sendable {
     let frameID = UInt32(littleEndian: base.loadUnaligned(as: UInt32.self))
     let flags = Wire.Flag(rawValue: UInt32(littleEndian: base.loadUnaligned(fromByteOffset: 4, as: UInt32.self)))
     let streamed = flags.contains(.framePreloaded)
-    let compressed = flags.contains(.compressed)
-    if compressed {
-      // offered or not, and never with an image that came in parts
-      guard host.hooks.compressedFrames, !streamed, message.payload.count > layout.requestBytes - layout.warpedBytes else {
-        return InferReply(frameID: frameID, status: .badShape)
-      }
-    }
     let fixed = layout.requestBytes - (streamed ? layout.warpedBytes : 0)
-    guard compressed || message.payload.count == fixed || (streamed && message.payload.count >= fixed + Pinned.framePartSize) else {
+    guard message.payload.count == fixed || (streamed && message.payload.count >= fixed + Pinned.framePartSize) else {
       // The offsets below come from the spec, not the wire: a client on
       // another model would have its scalars read out of the image.
       return InferReply(status: .badShape)
@@ -599,18 +575,6 @@ final class Session: @unchecked Sendable {
       loaded.staging.reset()
     }
     let warped = base + Wire.inferReqSize
-    // A compressed image is decoded into a buffer of this session's; the
-    // packed floats are the request's last bytes, after its encoding.
-    var compressedImage: UnsafeRawPointer?
-    let packedAfterImage = base + (message.payload.count - (layout.requestBytes - Wire.inferReqSize - layout.warpedBytes))
-    if compressed {
-      do {
-        compressedImage = try decode(UnsafeRawBufferPointer(start: warped, count: packedAfterImage - warped), layout)
-      } catch {
-        log.error("frame \(frameID) does not decode: \(String(describing: error))")
-        return InferReply(frameID: frameID, status: .badShape)
-      }
-    }
 
     var status = Wire.Status.ok
     var queueUs: UInt32 = 0
@@ -620,8 +584,6 @@ final class Session: @unchecked Sendable {
       // them reads unaligned, so they need no aligned copy first.
       if streamed {
         try loaded.staging.stage(packed: warped)
-      } else if let image = compressedImage {
-        try loaded.staging.stage(warped: image, packed: packedAfterImage)
       } else {
         try loaded.staging.stage(warped: warped, packed: warped + layout.warpedBytes)
       }
@@ -665,21 +627,6 @@ final class Session: @unchecked Sendable {
       frameID: frameID, status: status, gpuUs: loaded.engine.lastGpuUs, queueUs: queueUs, totalUs: microseconds(since: started),
       outputCount: replied ? count : 0, hidden: replied && !flags.contains(.wantHidden) ? layout.hidden : nil,
       wantsState: flags.contains(.wantState), ran: true, failure: failure)
-  }
-
-  /// A compressed frame's image, decoded into `image`, rows of the warped
-  /// shape's last axis.
-  private func decode(_ encoded: UnsafeRawBufferPointer, _ layout: FrameLayout) throws -> UnsafeRawPointer {
-    if imageCapacity < layout.warpedBytes {
-      image?.deallocate()
-      image = .allocate(byteCount: layout.warpedBytes, alignment: 64)
-      imageCapacity = layout.warpedBytes
-    }
-    let out = image!
-    let started = DispatchTime.now().uptimeNanoseconds
-    try decoder.decode(encoded, into: out, count: layout.warpedBytes, row: layout.warpedRow)
-    codecLine = codecStats.add(encoded: encoded.count, plain: layout.warpedBytes, ns: DispatchTime.now().uptimeNanoseconds - started)
-    return UnsafeRawPointer(out)
   }
 
   private func onShutdown(_ message: Message) throws {

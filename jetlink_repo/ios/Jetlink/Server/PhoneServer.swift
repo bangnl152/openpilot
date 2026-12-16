@@ -120,8 +120,7 @@ final class PhoneServer: ServerControlling {
         // The listener is for a comma on Wi-Fi and bench tools; over the cable the phone dials the comma.
         configuration: Server.Configuration(port: settings.port, cacheRoot: root, preload: following == nil, listen: settings.listening, keepPlans: 2),
         backend: OrtBackend(
-          profile: profile, preparer: ONNXPreparer(), keepAlive: settings.keepGPUAwake, keepCPUWarm: settings.keepCPUWarm),
-        hooks: ServerHooks(compressedFrames: settings.compressFrames))
+          profile: profile, preparer: ONNXPreparer(), keepAlive: settings.keepGPUAwake, keepCPUWarm: settings.keepCPUWarm))
       self.embedded = embedded
       consumeTask = Task { [weak self] in
         for await event in embedded.events {
@@ -185,12 +184,8 @@ final class PhoneServer: ServerControlling {
   }
 
   /// iOS takes a suspended app's listening socket; listen again on the way back.
-  /// Always, not only when the server has noticed: iOS can leave the socket
-  /// defunct with no error for `poll` to report, so `isListening` still says yes
-  /// while every connect is refused. A fresh socket costs nothing, and the
-  /// session being served, if any, is on a socket of its own.
   func becameActive() {
-    guard runState == .serving, let server, settings.listening else { return }
+    guard runState == .serving, let server, !server.isListening else { return }
     do {
       try server.reopenListener()
       log.info("listening again after the app was suspended")

@@ -102,8 +102,7 @@ struct PinnedConstantTests {
     }
     #expect((0...UInt16(255)).compactMap(Wire.Msg.init(rawValue:)).count == Pinned.messageTypes.count)
     let flags: [String: Wire.Flag] = [
-      "RESET_QUEUES": .resetQueues, "WANT_STATE": .wantState, "WANT_HIDDEN": .wantHidden, "FRAME_PRELOADED": .framePreloaded, "COMPRESSED": .compressed,
-      "PADDED": .padded,
+      "RESET_QUEUES": .resetQueues, "WANT_STATE": .wantState, "WANT_HIDDEN": .wantHidden, "FRAME_PRELOADED": .framePreloaded, "PADDED": .padded,
     ]
     #expect(Set(flags.keys) == Set(Pinned.flags.map(\.name)))
     for (name, value) in Pinned.flags {

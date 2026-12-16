@@ -131,9 +131,6 @@ public enum Wire {
     public static let wantHidden = Flag(rawValue: 1 << 2)
     /// On INFER_REQ: the frame came as FRAME_PARTs; the payload has no image.
     public static let framePreloaded = Flag(rawValue: 1 << 3)
-    /// On INFER_REQ: the image is encoded as HELLO_RESP's `frame_codecs`
-    /// offered (FrameDecoder), and the request is shorter than a plain one.
-    public static let compressed = Flag(rawValue: 1 << 4)
     /// One pad byte follows the payload; see packetMultiple.
     public static let padded = Flag(rawValue: 1 << 7)
   }
