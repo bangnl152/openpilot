@@ -30,7 +30,6 @@ from typing import NamedTuple
 
 import numpy as np
 
-from jetlink import codec
 from jetlink import protocol as P
 from jetlink.spec import CHUNK, DEFAULT_FRAME_SKIP, ModelSpec
 from jetlink.transport.base import LinkError, LinkTimeout, Message, Transport
@@ -127,17 +126,6 @@ class JetlinkClient:
     self.allow_datagrams = True
     # does the server take frames in parts (FRAME_PART), by its hello
     self.frame_parts = False
-    # compress the image when the server offers codec.CODEC (_take_codec);
-    # False keeps frames plain, for A/B runs
-    self.allow_compression = True
-    self.compress = False
-    # compress at codec.FAST_LEVEL: set by openpilot.joining while a large
-    # model proves itself behind the small one, where the frame loop's time matters more than the bytes
-    self.fast_encode = False
-    # the zstd level those frames go at: codec.FAST_LEVEL, or the server's
-    # `shadow_codec_level` from its hello (_take_codec)
-    self.fast_level = codec.FAST_LEVEL
-    self._encoder: codec.FrameEncoder | None = None
     # the frame whose image went ahead as datagrams: its request follows it there
     self._ahead_by_datagram: int | None = None
     # a message's seq and its bytes go out together: the frame loop sends
@@ -288,40 +276,7 @@ class JetlinkClient:
     resp = json.loads(bytes(self._expect(P.Msg.HELLO_RESP, seq, timeout).payload))
     self._take_datagrams(resp)
     self.frame_parts = bool(resp.get('frame_parts'))
-    self._take_codec(resp)
     return resp
-
-  def _take_codec(self, hello: dict) -> None:
-    """Compressed images when the server lists codec.CODEC in frame_codecs,
-    this end allows it and has zstandard; plain ones otherwise, as before."""
-    offered = hello.get('frame_codecs') or []
-    self.compress = bool(self.allow_compression and codec.CODEC in offered and codec.available())
-    level = hello.get('shadow_codec_level')
-    # bool is an int too: a stray true is not level 1
-    self.fast_level = level if isinstance(level, int) and not isinstance(level, bool) and level in codec.LEVELS \
-      else codec.FAST_LEVEL
-    if self.compress:
-      log.info("frames go to the server compressed (%s)", codec.CODEC)
-    elif self._encoder is not None:
-      self._encoder.close()
-      self._encoder = None
-
-  def _encode(self, warped) -> list:
-    """The image as codec.CODEC's buffers, on an encoder for this spec's shape."""
-    shape = tuple(self.spec.warped_shape)
-    if self._encoder is None or self._encoder.shape != shape or self._encoder.fast_level != self.fast_level:
-      if self._encoder is not None:
-        self._encoder.close()
-      self._encoder = codec.FrameEncoder(shape, fast_level=self.fast_level)
-    return self._encoder.encode(_as_bytes(warped, self.spec.warped_nbytes, 'warped'), fast=self.fast_encode)
-
-  def codec_stats(self) -> dict:
-    """Compression so far on this client, for the log; {} when frames go plain."""
-    e = self._encoder
-    if not self.compress or e is None or not e.frames:
-      return {}
-    return {'codec': codec.CODEC, 'codec_ratio': round(e.raw_bytes / max(1, e.sent_bytes), 2),
-            'codec_kb': round(e.sent_bytes / e.frames / 1024), 'codec_ms': round(e.encode_s / e.frames * 1e3, 2)}
 
   def _take_datagrams(self, hello: dict) -> None:
     """Frames as datagrams when the server offers them (only a phone's server,
@@ -561,8 +516,6 @@ class JetlinkClient:
       parts = (P.pack_infer_req(frame_id, flags | P.Flag.FRAME_PRELOADED), packed)
       if last_pieces:
         parts = (*parts, *_frame_part(frame_id, total, last_pieces))
-    elif self.compress:
-      parts = (P.pack_infer_req(frame_id, flags | P.Flag.COMPRESSED), *self._encode(warped), packed)
     else:
       parts = (P.pack_infer_req(frame_id, flags), _as_bytes(warped, self.spec.warped_nbytes, 'warped'), packed)
     timeout = self.deadline if deadline is None else deadline
@@ -768,9 +721,6 @@ class JetlinkClient:
     # a closed client is as dead as a failed one: whoever still holds it must
     # open a new one rather than reuse a closed socket or endpoint file
     self.dead = True
-    if self._encoder is not None:
-      self._encoder.close()
-      self._encoder = None
     self.t.close()
 
 

@@ -714,36 +714,18 @@ cmd_boot() {
   cmd_draw off
 }
 
-# The phone over Wi-Fi (the wifi setting): Linux resends a lost segment after
-# 200 ms at the least, and to a phone a hop away that is one lost packet
-# turned into a stall of four frames. A host route to HOST with a short
+# A host on the comma's LAN cable (the network setting): Linux resends a lost
+# segment after 200 ms at the least, and to a host a hop away that is one lost
+# packet turned into a stall of four frames. A host route to HOST with a short
 # rto_min and quickack, which a socket takes when it connects, so modeld asks
 # before each dial (link.Link._tune). Only for a HOST on the link itself (no
-# gateway between, so the route cannot send it anywhere new); NetworkManager
-# drops it when the Wi-Fi reconnects, and a reboot clears it. Safe to repeat.
+# gateway between, so the route cannot send it anywhere new); a reboot clears
+# it. Safe to repeat.
 # 60 ms, not 30: on route fc (2026-12-09) the hotspot held packets back for
 # tens of ms without losing them, and half of what a 30 ms RTO resent the
 # phone had already got (189 DSACKs for 401 resends, 20 of 27 RTOs undone)
 WIFI_RTO_MIN=${JETLINK_WIFI_RTO_MIN:-60ms}
 IP=${JETLINK_IP:-ip}
-WIFI_PS=${JETLINK_WIFI_PS:-$(dirname "$(readlink -f "$0")")/wifi_ps.py}
-PYTHON=${JETLINK_PYTHON:-/usr/bin/python3}
-
-# Wi-Fi power save off on DEV while it carries the link: asleep, the radio
-# leaves the phone holding its ACKs and replies until it wakes, and TCP
-# resends what the phone already had (route fc: 189 DSACKs for 401 resends,
-# stalls of 150-190 ms with almost nothing lost). Over nl80211 (wifi_ps.py:
-# the comma has no iw), and set every dial, never trusted from a read: the
-# comma read off with NetworkManager's powersave=disable while pings to it
-# ran 63-72 ms, 15-18 once set off. Only the comma's own radio, a little more
-# power from the car. Never fails the tune: the link goes on as before
-wifi_power_save_off() {
-  local dev=$1
-  "$PYTHON" -I "$WIFI_PS" "$dev" off >/dev/null ||
-    echo "jetlink: wifi tune: could not turn power save off on $dev" >&2
-  return 0
-}
-
 cmd_wifi() {
   [[ "${1:-}" == tune && $# -eq 2 ]] || usage
   local host=$2 route dev
@@ -766,7 +748,6 @@ cmd_wifi() {
   # and harmless to the comma's other connections; a reboot resets it
   [[ "$(sysctl_read net.ipv4.tcp_slow_start_after_idle)" == 0 ]] ||
     sysctl_write net.ipv4.tcp_slow_start_after_idle 0 || true
-  wifi_power_save_off "$dev"
   # set already, and to this rto_min (an older one is replaced)
   "$IP" -4 route show "$host/32" dev "$dev" 2>/dev/null |
     grep -Eq "rto_min( lock)? $WIFI_RTO_MIN( |\$)" && return 0

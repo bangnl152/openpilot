@@ -85,13 +85,15 @@ LAG_REJOIN_DELAY_MAX = 5.0
 # after a proof on live frames, not on the first frame of a reset history.
 # It needs modeld to write v_ego and steer_deg before every run(); without
 # them a ready link waits for a window, as on USB.
-# - the wheel is straight within SHADOW_STRAIGHT_DEG below the rules'
-#   slow_speed, SHADOW_STRAIGHT_DEG_FAST above it
+# - the wheel is straight within SHADOW_STRAIGHT_DEG below
+#   SHADOW_SLOW_SPEED, SHADOW_STRAIGHT_DEG_FAST above it
 # - the models agree for SHADOW_AGREE_FRAMES frames in a row, within
 #   SHADOW_AGREE_ACCEL of lateral acceleration at the car's speed (floored at
 #   SHADOW_AGREE_MIN_SPEED, so a crawl still has to agree)
 SHADOW_STRAIGHT_DEG = 10.0
 SHADOW_STRAIGHT_DEG_FAST = 4.0
+# m/s: below it the wheel may be SHADOW_STRAIGHT_DEG off straight
+SHADOW_SLOW_SPEED = 60 / 3.6
 SHADOW_AGREE_ACCEL = 0.3
 SHADOW_AGREE_MIN_SPEED = 5.0
 SHADOW_AGREE_FRAMES = 3
@@ -553,7 +555,6 @@ class JoiningModelState:
     # its frames go out compressed faster and larger (codec.FAST_LEVEL): a
     # shadow frame is its warp and send and the small model's whole run, and
     # past 50 ms it drops a camera frame, which lets it go
-    _fast_encode(big, True)
     try:
       big.prepare(bufs, transforms, inputs)
       t1 = time.monotonic()
@@ -591,7 +592,7 @@ class JoiningModelState:
     rules = getattr(big, 'rules', None) or model_state.strict()
     if self._shadow_frames >= rules.proving:
       steer = self._steer_deg
-      straight = SHADOW_STRAIGHT_DEG if v < rules.slow_speed else SHADOW_STRAIGHT_DEG_FAST
+      straight = SHADOW_STRAIGHT_DEG if v < SHADOW_SLOW_SPEED else SHADOW_STRAIGHT_DEG_FAST
       if steer is not None and abs(steer) < straight and self._shadow_agree >= SHADOW_AGREE_FRAMES:
         self._take_over(big, f'in control at {v * 3.6:.0f} km/h, wheel at {steer:.0f} deg, '
                              f'models {gap:.2f} m/s^2 apart')
@@ -609,7 +610,6 @@ class JoiningModelState:
     proof done; its first frame driving announces it, as after a swap."""
     self._shadow = None
     # driving, its frames are small again: the link's time is the frame's
-    _fast_encode(big, False)
     self._swap_in(big)
     self._log.warning("jetlink: large model takes over %s, after %d frames behind the small model",
                       how, self._shadow_frames)
@@ -957,13 +957,6 @@ class JoiningModelState:
         close()
 
 
-def _fast_encode(big, on: bool) -> None:
-  """Its client compresses at codec.FAST_LEVEL, or back at codec.LEVEL."""
-  client = getattr(big, 'client', None)
-  if client is not None and hasattr(client, 'fast_encode'):
-    client.fast_encode = on
-
-
 def _ahead(cameras, client, warp, model_size: tuple[int, int], log):
   """The early warp for a host that takes frames in parts, over the cameras
   the join prepared (ahead.prepare); None without either, and the frame loop
@@ -1034,9 +1027,8 @@ def join(parts, cam_w: int, cam_h: int, small) -> JoiningModelState:
     warp = ready.get('warp') if ready.get('geometry') == (img_w * 2, img_h * 2) else None
     if warp is None:
       raise RuntimeError('no prepared warp for the server model geometry')
-    # over Wi-Fi a phone's round trip sits at the hold line: its own rules; a
-    # LAN cable is far under it: the USB limits (model_state.LAN)
-    rules = None if link.dial is None else model_state.WIFI if links.over_wifi(link) else model_state.LAN
+    # a host over the LAN cable: the USB limits, a slightly longer proof (model_state.LAN)
+    rules = None if link.dial is None else model_state.LAN
     state = JetlinkModelState(client, spec, warp, face=face, log=parts.log, event=op.event,
                               rules=rules,
                               pipeline=link.dial is not None and settings.pipelined())
