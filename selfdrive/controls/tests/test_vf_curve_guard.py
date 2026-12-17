@@ -61,11 +61,42 @@ def test_centred_path_is_left_alone(tmp_path):
   assert not g.active
 
 
-def test_path_toward_the_outside_is_left_alone(tmp_path):
-  # never pulls a car that runs wide back toward the inside
+def test_path_a_little_wide_but_clear_is_left_alone(tmp_path):
+  # 0.2 m toward the outside: the body is still 0.5 m off the outside line
   g = _guard(tmp_path)
   k = -0.012
-  assert _settle(g, k, _model(k, +0.6)) == pytest.approx(k)
+  assert _settle(g, k, _model(k, +0.2)) == pytest.approx(k)
+  assert not g.active
+
+
+@pytest.mark.parametrize("k", [-0.012, 0.012])
+def test_running_wide_is_pulled_back_inward(tmp_path, k):
+  # the model runs 0.9 m wide: the body is over the outside line
+  outside = 1.0 if k < 0 else -1.0
+  g = _guard(tmp_path)
+  out = _settle(g, k, _model(k, outside * 0.9))
+  corr = out - k
+  assert g.active
+  assert corr * outside < 0, "the correction must point inward"
+  assert abs(out) > abs(k), "it tightens the bend"
+  assert abs(corr) <= min(G.MAX_SHARE * abs(k), G.MAX_LAT_ACCEL / _V ** 2) + 1e-9
+
+
+def test_unsure_outside_line_is_not_guarded(tmp_path):
+  # running wide toward a line the model is not sure of: no guess, no correction
+  g = _guard(tmp_path)
+  k = -0.012
+  assert _settle(g, k, _model(k, +0.9, probs=(0.9, 0.3))) == pytest.approx(k)
+
+
+def test_narrow_lane_aims_at_its_centre(tmp_path):
+  # 2.7 m lane: both margins cannot hold; a path 0.3 m inside is moved toward the centre, not beyond
+  g = _guard(tmp_path)
+  k = -0.012
+  model = _model(k, -0.3, left=-1.35, right=1.35)
+  out = _settle(g, k, model)
+  look = max(G.MIN_LOOKAHEAD, G.LOOKAHEAD_S * _V)
+  assert 0 < out - k <= 2 * 0.3 / look ** 2 + 1e-9
 
 
 def test_never_moves_the_path_past_the_lane_centre(tmp_path):
