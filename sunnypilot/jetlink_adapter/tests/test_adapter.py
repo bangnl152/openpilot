@@ -61,7 +61,9 @@ class TestModeld:
   src = MODELD.read_text()
 
   def test_prepare_before_going_realtime(self):
-    assert self.src.index('jetlink_adapter.prepare(CHESTNUT)') < self.src.index('config_realtime_process(7, 54)')
+    # _enable_chestnut_realtime, above main, also calls config_realtime_process
+    main = self.src.split('def main(', 1)[1]
+    assert main.index('jetlink_adapter.prepare(CHESTNUT)') < main.index('config_realtime_process(7, 54)')
 
   def test_attach_with_the_model_and_the_small_model(self):
     assert 'model = jetlink_adapter.attach(model, small_model, vipc_client_main.width, vipc_client_main.height)' in self.src
