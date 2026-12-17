@@ -15,6 +15,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.livedelay.helpers import get_lat_delay
 from openpilot.sunnypilot.modeld_v2.modeld_base import ModelStateBase
+from openpilot.sunnypilot.selfdrive.controls.lib import vinfast_lat_hint
 from openpilot.sunnypilot.selfdrive.controls.lib.blinker_pause_lateral import BlinkerPauseLateral
 from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_v0 import LatControlTorque as LatControlTorqueV0
 
@@ -75,6 +76,8 @@ class ControlsExt(ModelStateBase):
     if self.blinker_pause_lateral.update(sm['carState']):
       return False
 
+    # Match C3XL: do not inhibit lateral when ACC is available but not enabled
+    # (ADAS_ACC_Mode != 4). Lateral follows MADS / selfdriveState.active instead.
     ss_sp = sm['selfdriveStateSP']
     if ss_sp.mads.available:
       return bool(ss_sp.mads.active)
@@ -118,6 +121,9 @@ class ControlsExt(ModelStateBase):
     CC_SP.intelligentCruiseButtonManagement.state = icbm_src.state
     CC_SP.intelligentCruiseButtonManagement.sendButton = icbm_src.sendButton
     CC_SP.intelligentCruiseButtonManagement.vTarget = icbm_src.vTarget
+
+    if self.CP.brand == "vinfast":
+      vinfast_lat_hint.fill_params(CC_SP, sm['modelV2'], sm['carState'])
 
     return CC_SP
 
