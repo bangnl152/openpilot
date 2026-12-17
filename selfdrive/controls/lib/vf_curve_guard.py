@@ -6,12 +6,27 @@ followed it to within a few degrees and its body crossed the inside line; the
 driver took over. LaneCentering does not catch this: with E2E authority 1.0 it
 lets the model win once the model is more than 0.75 m off the centre.
 
-CurveGuard looks about 1.2 s ahead along the model's path. When the body
-(half width + margin) would come within the margin of the inside line, it
-eases the curvature off just enough to move the path outward, never past the
-lane centre and never inward. It only acts in real curves with a confident
-inside line, and never during a lane change, with a blinker on or with lateral
-inactive (a driver override drops latActive).
+CurveGuard looks about 1.2 s ahead along the model's path, and at where the
+car is now. When the body (half width + margin) would come within the margin
+of the inside line, it eases the curvature off just enough to move the path
+outward: never past the lane centre, never inward, and never straightening
+the car by more than a share of the bend.
+
+Smoothness comes first, since it rides on every curve:
+- the target is low-passed, so the model's 20 Hz frame-to-frame noise and a
+  lane line flickering around its probability gate do not reach the wheel;
+- the correction moves at a fixed lateral jerk (m/s^3), not a fixed curvature
+  rate, so it is as gentle at 80 km/h as at 30;
+- the correction is capped in lateral acceleration and as a share of the
+  model's own curvature;
+- when the lines flicker out of confidence mid-correction, the target is held
+  for HOLD_S instead of dropping; a blinker or a lane change lets go at the
+  same jerk limit rather than at once. Only a driver override (lateral
+  inactive) drops the correction at once: the driver has the wheel then.
+
+It only acts in real curves with a confident inside line, and never during a
+lane change, with a blinker on or with lateral inactive (a driver override
+drops latActive).
 
 Model frame: y is positive to the right, and a positive curvature turns right
 (the same convention lane_centering.py uses), so moving the path by dy at
@@ -26,7 +41,9 @@ import numpy as np
 from openpilot.common.realtime import DT_CTRL
 
 HALF_WIDTH = 1.0          # VF8/VF9 ~2.0 m wide
-MARGIN = 0.4              # keep the body this far inside the line (0.25 left it 0.05-0.08 m off the line in the 17/12 replay)
+MARGIN = 0.4              # keep the body this far off the line, ahead (0.25 left it 0.05-0.08 m off in the 17/12 replay)
+MARGIN_NOW = 0.2          # ... and where the car is now
+NOW_X = 2.0               # m: "now", just ahead of the bumper where the lines are reliable
 MIN_V = 15.0 / 3.6
 MAX_V = 90.0 / 3.6
 CURVE_START = 0.003       # 1/m (R ~330 m): the guard starts to count
@@ -37,9 +54,14 @@ MIN_WIDTH, MAX_WIDTH = 2.6, 4.8
 DEFAULT_WIDTH = 3.4       # when the outside line is not confident
 LOOKAHEAD_S = 1.2
 MIN_LOOKAHEAD = 8.0
+
 MAX_CORRECTION = 0.008    # 1/m
-RATE_UP = 0.010           # 1/m per s
-RATE_DOWN = 0.006         # 1/m per s
+MAX_LAT_ACCEL = 0.8       # m/s^2 the correction may take off the bend
+MAX_SHARE = 0.6           # of the model's curvature: it eases a bend, never straightens it
+TARGET_TAU = 0.4          # s, low-pass on the target
+JERK_UP = 0.6             # m/s^3 lateral jerk while building up
+JERK_DOWN = 0.4           # m/s^3 while letting go
+HOLD_S = 0.8              # s: keep the target through a lane line flickering under its gate
 
 # LaneCenterOffset: full on straights, none in a curve (an offset toward the
 # inside of a bend pushes the car over the line)
@@ -86,62 +108,78 @@ class CurveGuard:
     self.enabled = _read_enabled(param_path)
     self._check = 0
     self.correction = 0.0   # 1/m, added to the desired curvature
-    self.target = 0.0
+    self.target = 0.0       # low-passed target
+    self.raw_target = 0.0
     self.active = False
+    self._held = 0.0
 
   def reset(self) -> None:
     self.correction = 0.0
     self.target = 0.0
+    self.raw_target = 0.0
     self.active = False
+    self._held = 0.0
 
-  def _target(self, model_curvature: float, model_v2, v_ego: float) -> float:
-    """The correction this frame calls for (before rate limits), 0 when the guard stays out."""
+  def _target(self, model_curvature: float, model_v2, v_ego: float) -> tuple[float, bool]:
+    """The correction this frame calls for (before smoothing), and whether the lines were good enough to tell.
+
+    (0, True): no correction needed. (0, False): could not tell (a line missing or unsure)."""
     k = abs(model_curvature)
     if not (MIN_V <= v_ego <= MAX_V) or not np.isfinite(k) or k < CURVE_START:
-      return 0.0
+      return 0.0, True
     try:
       lines = model_v2.laneLines
       probs = np.asarray(model_v2.laneLineProbs, dtype=float)
       stds = np.asarray(model_v2.laneLineStds, dtype=float)
       if len(lines) < 3 or probs.size < 3:
-        return 0.0
+        return 0.0, False
       left, right = _line(lines, 1), _line(lines, 2)
       path = _line([None, model_v2.position], 1)
       if left is None or right is None or path is None:
-        return 0.0
+        return 0.0, False
 
       lookahead = max(MIN_LOOKAHEAD, LOOKAHEAD_S * v_ego)
       # the inside of the bend is the side the curvature turns to (y+ = right)
       inside_left = model_curvature < 0
       i_in, i_out = (1, 2) if inside_left else (2, 1)
       if not (np.isfinite(probs[i_in]) and probs[i_in] >= MIN_INSIDE_PROB):
-        return 0.0
+        return 0.0, False
       if stds.size >= 3 and np.isfinite(stds[i_in]) and stds[i_in] > MAX_INSIDE_STD:
-        return 0.0
-
-      y_in = _at(left if inside_left else right, lookahead)
-      y_out = _at(right if inside_left else left, lookahead)
-      y_path = _at(path, lookahead)
-      if y_in is None or y_path is None:
-        return 0.0
+        return 0.0, False
+      inside, outside = (left, right) if inside_left else (right, left)
       outward = 1.0 if inside_left else -1.0          # +y is outward in a left bend
-      out_ok = y_out is not None and np.isfinite(probs[i_out]) and probs[i_out] >= MIN_INSIDE_PROB
-      width = (y_out - y_in) * outward if out_ok else DEFAULT_WIDTH
-      if not MIN_WIDTH <= width <= MAX_WIDTH:
-        return 0.0
-      y_centre = y_in + outward * width / 2
+      out_ok = np.isfinite(probs[i_out]) and probs[i_out] >= MIN_INSIDE_PROB
 
-      body_to_line = (y_path - y_in) * outward - HALF_WIDTH   # > 0: the body is inside the lane
-      need = MARGIN - body_to_line
+      def lane(x):
+        """(inside line y, lane centre y) at x, or None."""
+        y_in = _at(inside, x)
+        if y_in is None:
+          return None
+        y_out = _at(outside, x) if out_ok else None
+        width = (y_out - y_in) * outward if y_out is not None else DEFAULT_WIDTH
+        if not MIN_WIDTH <= width <= MAX_WIDTH:
+          return None
+        return y_in, y_in + outward * width / 2
+
+      ahead, now = lane(lookahead), lane(NOW_X)
+      y_path = _at(path, lookahead)
+      if ahead is None or y_path is None:
+        return 0.0, False
+      y_in, y_centre = ahead
+      need = MARGIN - ((y_path - y_in) * outward - HALF_WIDTH)
+      if now is not None:
+        # the car itself (y = 0) already too close: move out at least that much
+        need = max(need, MARGIN_NOW - ((0.0 - now[0]) * outward - HALF_WIDTH))
       room = (y_centre - y_path) * outward                     # how far the path may move out
       shift = min(need, room)
       if shift <= 0.0:
-        return 0.0
-      # transition weight: nothing on near-straights, full once in a real curve
+        return 0.0, True
+      # nothing on near-straights, full once in a real curve
       w = float(np.clip((k - CURVE_START) / (CURVE_FULL - CURVE_START), 0.0, 1.0))
-      return outward * w * min(MAX_CORRECTION, 2.0 * shift / lookahead ** 2)
+      cap = min(MAX_CORRECTION, MAX_LAT_ACCEL / max(v_ego, 1.0) ** 2, MAX_SHARE * k)
+      return outward * w * min(cap, 2.0 * shift / lookahead ** 2), True
     except (AttributeError, IndexError, TypeError, ValueError):
-      return 0.0
+      return 0.0, False
 
   def update(self, model_curvature, model_v2, v_ego, lat_active, blinker=False, dt=DT_CTRL) -> float:
     """The desired curvature with the guard's correction added."""
@@ -157,16 +195,26 @@ class CurveGuard:
     except (AttributeError, TypeError, ValueError):
       lane_change = True
 
-    if not self.enabled or not lat_active or blinker or lane_change:
+    if not self.enabled or not lat_active:
       self.reset()
       return model_curvature
 
-    self.target = self._target(model_curvature, model_v2, float(v_ego))
-    self.active = self.target != 0.0
-    # rate limit: build up fast enough to catch a cut, let go a bit slower
-    step_up, step_down = RATE_UP * dt, RATE_DOWN * dt
-    if abs(self.target) > abs(self.correction) and np.sign(self.target) == np.sign(self.correction or self.target):
-      self.correction += float(np.clip(self.target - self.correction, -step_up, step_up))
+    v = max(float(v_ego), 1.0)
+    if blinker or lane_change:
+      # the driver asked for the lane change: let go, gently
+      raw, certain = 0.0, True
     else:
-      self.correction += float(np.clip(self.target - self.correction, -step_down, step_down))
+      raw, certain = self._target(model_curvature, model_v2, float(v_ego))
+    if not certain and self.raw_target != 0.0 and self._held < HOLD_S:
+      self._held += dt                    # a line flickered: keep what we had for a moment
+    else:
+      self._held = 0.0
+      self.raw_target = raw
+    self.target += (self.raw_target - self.target) * min(1.0, dt / TARGET_TAU)
+    self.active = self.raw_target != 0.0
+
+    # move toward the target at a fixed lateral jerk: faster away from zero, slower back
+    growing = abs(self.target) > abs(self.correction) and self.target * self.correction >= 0.0
+    step = (JERK_UP if growing else JERK_DOWN) / v ** 2 * dt
+    self.correction += float(np.clip(self.target - self.correction, -step, step))
     return model_curvature + self.correction

@@ -106,19 +106,57 @@ def test_unsure_outside_line_uses_a_default_width(tmp_path):
   assert out - k > 0
 
 
-def test_rate_limited_and_released_smoothly(tmp_path):
+@pytest.mark.parametrize("v_kph", [30, 50, 80])
+def test_moves_at_a_bounded_lateral_jerk(tmp_path, v_kph):
+  v = v_kph / 3.6
   g = _guard(tmp_path)
-  k = -0.012
+  k = -0.012 if v_kph < 70 else -0.006
   cut = _model(k, -1.0)
   prev = 0.0
-  for _ in range(50):
-    g.update(k, cut, _V, True)
-    assert abs(g.correction - prev) <= G.RATE_UP * G.DT_CTRL + 1e-12
+  for _ in range(400):
+    g.update(k, cut, v, True)
+    assert abs(g.correction - prev) * v ** 2 / G.DT_CTRL <= G.JERK_UP + 1e-9
     prev = g.correction
-  peak = g.correction
-  assert peak > 0
-  g.update(k, _model(k, 0.0), _V, True)
-  assert peak - g.correction == pytest.approx(G.RATE_DOWN * G.DT_CTRL)
+  assert g.correction > 0
+  for _ in range(400):
+    g.update(k, _model(k, 0.0), v, True)
+    assert abs(g.correction - prev) * v ** 2 / G.DT_CTRL <= G.JERK_DOWN + 1e-9
+    prev = g.correction
+  assert g.correction == pytest.approx(0.0, abs=1e-6)
+
+
+def test_one_frame_blip_barely_moves_the_wheel(tmp_path):
+  # a single cutting model frame among good ones (lane line flicker) must not kick the wheel
+  g = _guard(tmp_path)
+  k = -0.012
+  good, cut = _model(k, 0.0), _model(k, -1.0)
+  peak = 0.0
+  for i in range(200):
+    g.update(k, cut if 100 <= i < 105 else good, _V, True)
+    peak = max(peak, abs(g.correction))
+  assert peak * _V ** 2 < 0.1           # < 0.1 m/s^2 (0.01 g) of lateral accel: not felt
+
+
+@pytest.mark.parametrize("v_kph, k", [(30, -0.02), (60, -0.012), (85, -0.006)])
+def test_correction_is_capped_in_lateral_accel_and_share(tmp_path, v_kph, k):
+  v = v_kph / 3.6
+  g = _guard(tmp_path)
+  _settle(g, k, _model(k, -1.6), v=v)
+  for _ in range(800):
+    g.update(k, _model(k, -1.6), v, True)
+  assert abs(g.correction) * v ** 2 <= G.MAX_LAT_ACCEL + 1e-9
+  assert abs(g.correction) <= G.MAX_SHARE * abs(k) + 1e-9
+  assert abs(g.correction) <= G.MAX_CORRECTION + 1e-9
+
+
+def test_car_already_close_to_the_line_is_moved_out(tmp_path):
+  # the path ahead is fine, but the car sits with its body 0.05 m off the inside line now
+  g = _guard(tmp_path)
+  k = -0.012
+  model = _model(k, 0.0, left=-1.05, right=2.35)     # car 0.65 m left of the lane centre
+  model.position = _line(0.0, k)                     # model path: straight on from the car
+  out = _settle(g, k, model)
+  assert out - k > 0
 
 
 def test_driver_override_resets_at_once(tmp_path):
@@ -153,3 +191,39 @@ def test_bad_model_data_does_not_raise(tmp_path):
 @pytest.mark.parametrize("k, share", [(0.0, 1.0), (0.002, 1.0), (-0.003, 0.5), (0.004, 0.0), (-0.02, 0.0), (float("nan"), 0.0)])
 def test_offset_fades_out_in_curves(k, share):
   assert curve_offset_fade(k) == pytest.approx(share)
+
+
+@pytest.mark.parametrize("why", ["blinker", "lane_change"])
+def test_blinker_mid_curve_lets_go_gently(tmp_path, why):
+  # the driver signals in a bend while the guard holds the car out: no step back toward the line
+  g = _guard(tmp_path)
+  k = -0.012
+  _settle(g, k, _model(k, -1.0))
+  for _ in range(400):
+    g.update(k, _model(k, -1.0), _V, True)
+  held = g.correction
+  assert held > 0
+  model = _model(k, -1.0, lane_change=1 if why == "lane_change" else 0)
+  prev = held
+  for _ in range(50):
+    g.update(k, model, _V, True, blinker=why == "blinker")
+    assert abs(g.correction - prev) * _V ** 2 / G.DT_CTRL <= G.JERK_DOWN + 1e-9
+    prev = g.correction
+  assert 0 < g.correction < held
+
+
+def test_line_flicker_holds_the_correction(tmp_path):
+  # the inside line drops under its gate for a few model frames mid-correction
+  g = _guard(tmp_path)
+  k = -0.012
+  cut = _model(k, -1.0)
+  unsure = _model(k, -1.0, probs=(0.3, 0.9))
+  for _ in range(400):
+    g.update(k, cut, _V, True)
+  before = g.correction
+  for _ in range(40):                       # 0.4 s
+    g.update(k, unsure, _V, True)
+  assert g.correction == pytest.approx(before, rel=0.02)
+  for _ in range(400):                      # it stays unsure: the hold ends and it lets go
+    g.update(k, unsure, _V, True)
+  assert g.correction < before
