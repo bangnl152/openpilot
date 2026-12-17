@@ -115,7 +115,7 @@ class TinygradSplitRunner(ModelRunner):
 
     if self.off_policy_runner:
       off_policy_output = self.off_policy_runner.run_model()
-      if self.on_policy_runner:
+      if self.on_policy_runner and 'plan' in self.on_policy_runner.output_slices:
         off_policy_output.pop('plan', None)
       outputs.update(off_policy_output)
 

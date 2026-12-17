@@ -126,7 +126,6 @@ def main() -> None:
   signal.signal(signal.SIGINT, signal_handler)
 
   count = 0
-  first_run = True
   params = Params()
   no_internal_panda_count = 0
 
@@ -213,10 +212,10 @@ def main() -> None:
           _params_put_bool(params, "PandaSomResetTriggered", True)
           cloudlog.event("panda.som_reset_triggered", health=health, serial=panda.get_usb_serial())
 
-        if first_run:
-          # reset panda to ensure we're in a good state
-          cloudlog.info(f"Resetting panda {panda.get_usb_serial()}")
-          panda.reset(reconnect=True)
+      # No panda.reset() here. The 0xd8 reboot re-enumerates the USB hub while
+      # the second USB panda is still absent, and the chestnut / usbgpu drops
+      # with it. The C++ process sets safety, and a panda that appears later
+      # is picked up by the USB rescan below.
 
       for p in pandas:
         p.close()
@@ -232,10 +231,8 @@ def main() -> None:
       cloudlog.exception("pandad.uncaught_exception")
       continue
 
-    first_run = False
-
     if not os.environ.get("SINGLE_PANDA"):
-      deadline = time.monotonic() + 5.0
+      deadline = time.monotonic() + 2.0
       usb_now = Panda.usb_list()
       if not usb_now:
         cloudlog.warning("No USB panda in %s, waiting for enumeration", panda_serials)
