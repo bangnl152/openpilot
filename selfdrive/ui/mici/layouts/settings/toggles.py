@@ -22,7 +22,7 @@ class TogglesLayoutMici(NavScroller):
     always_on_dm_toggle = BigParamControl(tr("always-on driver monitor"), "AlwaysOnDM")
     record_front = BigParamControl(tr("record & upload driver camera"), "RecordFront", toggle_callback=restart_needed_callback)
     record_mic = BigParamControl(tr("record & upload mic audio"), "RecordAudio", toggle_callback=restart_needed_callback)
-    enable_openpilot = BigParamControl(tr("enable sunnypilot"), "OpenpilotEnabledToggle", toggle_callback=restart_needed_callback)
+    enable_openpilot = BigParamControl(tr("enable qmpilot"), "OpenpilotEnabledToggle", toggle_callback=restart_needed_callback)
 
     self._language_btn = BigButton(tr("language"))
     self._language_panel = LanguageLayoutMici(on_change=self._update_language_btn)
