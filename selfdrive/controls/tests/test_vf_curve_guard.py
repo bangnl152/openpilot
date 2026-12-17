@@ -1,0 +1,155 @@
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from openpilot.selfdrive.controls.lib import vf_curve_guard as G
+from openpilot.selfdrive.controls.lib.vf_curve_guard import CurveGuard, curve_offset_fade
+
+_XS = np.linspace(0.0, 60.0, 61)
+_V = 40 / 3.6
+
+
+def _line(y0, k):
+  """A line y0 off the car's axis that bends with curvature k (y+ = right, k+ turns right)."""
+  return SimpleNamespace(x=_XS.copy(), y=y0 + 0.5 * k * _XS ** 2)
+
+
+def _model(k_road, path_off, left=-1.7, right=1.7, probs=(0.9, 0.9), stds=(0.1, 0.1), lane_change=0):
+  """A bend of curvature k_road; the model's path sits path_off (y+ = right) from the lane centre."""
+  centre = 0.5 * (left + right)
+  return SimpleNamespace(
+    laneLines=[_line(left - 3.4, k_road), _line(left, k_road), _line(right, k_road), _line(right + 3.4, k_road)],
+    laneLineProbs=[0.1, probs[0], probs[1], 0.1],
+    laneLineStds=[0.5, stds[0], stds[1], 0.5],
+    position=_line(centre + path_off, k_road),
+    meta=SimpleNamespace(laneChangeState=lane_change),
+  )
+
+
+def _guard(tmp_path, enabled=True):
+  p = tmp_path / "VfCurveGuard"
+  if not enabled:
+    p.write_text("0")
+  return CurveGuard(param_path=p)
+
+
+def _settle(guard, k, model, v=_V, **kw):
+  out = k
+  for _ in range(300):
+    out = guard.update(k, model, v, True, **kw)
+  return out
+
+
+@pytest.mark.parametrize("k", [-0.012, 0.012])
+def test_cutting_path_is_pushed_outward(tmp_path, k):
+  # the model's path sits 1.0 m toward the inside of the bend: the body is over the inside line
+  inside = -1.0 if k < 0 else 1.0
+  g = _guard(tmp_path)
+  out = _settle(g, k, _model(k, inside * 1.0))
+  corr = out - k
+  assert g.active
+  assert corr * inside < 0, "the correction must point outward"
+  assert abs(out) < abs(k), "it eases the curve off, it never tightens it"
+  assert abs(corr) <= G.MAX_CORRECTION + 1e-9
+
+
+def test_centred_path_is_left_alone(tmp_path):
+  g = _guard(tmp_path)
+  k = -0.012
+  assert _settle(g, k, _model(k, 0.0)) == pytest.approx(k)
+  assert not g.active
+
+
+def test_path_toward_the_outside_is_left_alone(tmp_path):
+  # never pulls a car that runs wide back toward the inside
+  g = _guard(tmp_path)
+  k = -0.012
+  assert _settle(g, k, _model(k, +0.6)) == pytest.approx(k)
+
+
+def test_never_moves_the_path_past_the_lane_centre(tmp_path):
+  # a narrow lane: reaching the margin would need more than the path's offset from the centre
+  g = _guard(tmp_path)
+  k = -0.012
+  off = -0.3
+  model = _model(k, off, left=-1.4, right=1.4)
+  out = _settle(g, k, model)
+  look = max(G.MIN_LOOKAHEAD, G.LOOKAHEAD_S * _V)
+  assert (out - k) <= 2 * abs(off) / look ** 2 + 1e-9
+
+
+@pytest.mark.parametrize("k", [0.0, 0.001, -0.0025])
+def test_straight_and_gentle_curves_are_left_alone(tmp_path, k):
+  g = _guard(tmp_path)
+  assert _settle(g, k, _model(k, -1.0 if k <= 0 else 1.0)) == pytest.approx(k)
+
+
+@pytest.mark.parametrize("case", ["blinker", "lane_change", "inactive", "slow", "fast", "unsure_inside", "off"])
+def test_stays_out(tmp_path, case):
+  k = -0.012
+  model = _model(k, -1.0, lane_change=1 if case == "lane_change" else 0,
+                 probs=(0.3, 0.9) if case == "unsure_inside" else (0.9, 0.9))
+  g = _guard(tmp_path, enabled=case != "off")
+  v = {"slow": 10 / 3.6, "fast": 100 / 3.6}.get(case, _V)
+  out = k
+  for _ in range(300):
+    out = g.update(k, model, v, case != "inactive", blinker=case == "blinker")
+  assert out == pytest.approx(k)
+  assert g.correction == 0.0
+
+
+def test_unsure_outside_line_uses_a_default_width(tmp_path):
+  g = _guard(tmp_path)
+  k = -0.012
+  out = _settle(g, k, _model(k, -1.0, probs=(0.9, 0.2)))
+  assert out - k > 0
+
+
+def test_rate_limited_and_released_smoothly(tmp_path):
+  g = _guard(tmp_path)
+  k = -0.012
+  cut = _model(k, -1.0)
+  prev = 0.0
+  for _ in range(50):
+    g.update(k, cut, _V, True)
+    assert abs(g.correction - prev) <= G.RATE_UP * G.DT_CTRL + 1e-12
+    prev = g.correction
+  peak = g.correction
+  assert peak > 0
+  g.update(k, _model(k, 0.0), _V, True)
+  assert peak - g.correction == pytest.approx(G.RATE_DOWN * G.DT_CTRL)
+
+
+def test_driver_override_resets_at_once(tmp_path):
+  g = _guard(tmp_path)
+  k = -0.012
+  _settle(g, k, _model(k, -1.0))
+  assert g.correction != 0
+  assert g.update(k, _model(k, -1.0), _V, False) == k
+  assert g.correction == 0.0
+
+
+def test_param_is_reread(tmp_path):
+  p = tmp_path / "VfCurveGuard"
+  g = CurveGuard(param_path=p)
+  assert g.enabled
+  p.write_text("0")
+  for _ in range(G.PARAM_CHECK_FRAMES):
+    g.update(0.0, _model(0.0, 0.0), _V, True)
+  assert not g.enabled
+
+
+def test_bad_model_data_does_not_raise(tmp_path):
+  g = _guard(tmp_path)
+  bad = SimpleNamespace(laneLines=[], laneLineProbs=[], laneLineStds=[], position=None,
+                        meta=SimpleNamespace(laneChangeState=0))
+  assert g.update(-0.012, bad, _V, True) == pytest.approx(-0.012)
+  nan = _model(-0.012, -1.0)
+  nan.laneLines[1].y[5] = float("nan")
+  assert g.update(-0.012, nan, _V, True) == pytest.approx(-0.012)
+
+
+@pytest.mark.parametrize("k, share", [(0.0, 1.0), (0.002, 1.0), (-0.003, 0.5), (0.004, 0.0), (-0.02, 0.0), (float("nan"), 0.0)])
+def test_offset_fades_out_in_curves(k, share):
+  assert curve_offset_fade(k) == pytest.approx(share)
