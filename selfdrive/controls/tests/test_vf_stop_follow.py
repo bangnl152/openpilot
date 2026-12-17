@@ -382,3 +382,63 @@ def test_mrr_waits_for_room_before_it_drops_the_stop():
   assert on_at is not None
   gap = F.MRR_GAP_M[1] + F.STOP_GAP_M
   assert on_at >= gap - 0.6 ** 2 / (2 * F.DECEL) - 0.05
+
+
+@pytest.mark.parametrize("fp,d_start", [
+  ("VINFAST_VF6", 3.85),
+  ("VINFAST_VF7_PLUS", 3.85),
+  ("VINFAST_VF8_PLUS", 3.85),
+  ("VINFAST_VF8", 6.35),
+  ("VINFAST_VF8_ECO", 6.35),
+  ("VINFAST_VF9", 6.35),
+])
+def test_hard_brake_is_not_released_into_weaker_model_brake(fp, d_start):
+  """36ee93bfc09fde71 000000f2 seg 27 @ 1638.0 s: when VfStopFollow is braking at BRAKE_HARD (-1.5)
+  inside gap - HARD_MARGIN_M, a lighter model brake (-0.52 < MODEL_BRAKE) must not cancel it."""
+  f = VfStopFollow(DT_MDL, fp)
+  for _ in range(10):
+    _step_fp(f, _lead(d_start, 0.0))
+  d = d_start
+  for _ in range(20):
+    d += 0.05
+    if _step_fp(f, _lead(d, 0.8)):
+      break
+  assert f.active
+  # Car rolls into d < gap - HARD_MARGIN_M behind a now-stopped lead: crawl asks BRAKE_HARD (-1.5).
+  v_ego = 1.05
+  d_close = (F.MRR_GAP_M[1] if fp in F.MRR_FOLLOW else F.GAP_M[1]) - 0.2
+  assert _step_fp(f, _lead(d_close, 0.0, v_ego=v_ego), v_ego=v_ego, stop=False, accel=-0.45)
+  assert f.accel == pytest.approx(F.BRAKE_HARD)
+  # Model now crosses MODEL_BRAKE (-0.52) — still much weaker than -1.5: must NOT drop to -0.52!
+  assert _step_fp(f, _lead(d_close, 0.0, v_ego=v_ego), v_ego=v_ego, stop=False, accel=-0.52)
+  assert f.accel == pytest.approx(F.BRAKE_HARD)
+  # Model braking at least as hard (-1.6 <= -1.5) still hands back immediately.
+  assert not _step_fp(f, _lead(d_close, 0.0, v_ego=v_ego), v_ego=v_ego, stop=False, accel=-1.60)
+  assert f.weight == 0.0
+
+
+@pytest.mark.parametrize("fp,d_start", [
+  ("VINFAST_VF6", 3.85),
+  ("VINFAST_VF8", 6.35),
+  ("VINFAST_VF8_ECO", 6.35),
+  ("VINFAST_VF9", 6.35),
+])
+def test_releases_at_standstill_when_lead_nudges_and_stops_again(fp, d_start):
+  """36ee93bfc09fde71 000000f2 seg 27 @ 1636.6-1637.0 s: if the lead nudges ~0.5 m and stops
+  before ego ever moves, VfStopFollow must release shouldStop back to True."""
+  f = VfStopFollow(DT_MDL, fp)
+  for _ in range(10):
+    _step_fp(f, _lead(d_start, 0.0))
+  d = d_start
+  for _ in range(25):
+    d += 0.04
+    if _step_fp(f, _lead(d, 0.7)):
+      break
+  assert f.active
+  # Lead stops right at/inside gap + STOP_GAP_M while ego is still at standstill.
+  d_stop = (F.MRR_GAP_M[1] if fp in F.MRR_FOLLOW else F.GAP_M[1]) + 0.3
+  for _ in range(round(F.HOLD_S / DT_MDL) + 2):
+    _step_fp(f, _lead(d_stop, 0.0), v_ego=0.0)
+  assert not f.active
+  assert f.weight == 0.0
+

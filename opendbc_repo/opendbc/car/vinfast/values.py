@@ -83,7 +83,7 @@ else:
   _mod.CAR._member_names_.append(_VF8_PLUS)
   _mod.DBC[_plus] = _plus_cfg.dbc_dict
 
-# VF8 Eco 2023-24: VF8 body, DBC and MRR, Eco curb weight (2328 kg).
+# VF8 Eco 2023-24: VF8 body, DBC and MRR, Eco curb weight (2328 kg). Keep on staging.
 _VF8_ECO = "VINFAST_VF8_ECO"
 if getattr(_mod.CAR, _VF8_ECO, None) is not None:
   _eco = getattr(_mod.CAR, _VF8_ECO)
