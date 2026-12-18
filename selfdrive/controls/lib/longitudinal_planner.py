@@ -17,7 +17,6 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.selfdrive.controls.lib.vn_follow import effective_t_follow, vn_follow_enabled, vn_min_follow_m
 from openpilot.selfdrive.controls.lib.vf_departure import DEPART_FINGERPRINTS, VfDeparture
 from openpilot.selfdrive.controls.lib.vf_stop_follow import FOLLOW_FINGERPRINTS, VfStopFollow
-from openpilot.selfdrive.controls.lib.vf_lead_accel import RadarStateView, VfLeadAccel
 from openpilot.selfdrive.controls.lib.vf_brake_shaping import VfBrakeShaper, brake_floor_gain
 from openpilot.selfdrive.controls.lib.vf_cut_in import VfCutIn
 from openpilot.selfdrive.controls.lib.vf_roll_to_gap import VfRollToGap
@@ -359,7 +358,6 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.vf_cut_in = VfCutIn(dt) if CP.brand == "vinfast" else None
     self.vf_roll = VfRollToGap(dt) if CP.brand == "vinfast" else None
     self.vf_steady = VfSteadyFollow(dt) if CP.brand == "vinfast" else None
-    self.vf_lead_accel = VfLeadAccel(dt) if CP.brand == "vinfast" else None
 
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
@@ -485,16 +483,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
 
     self.mpc.set_weights(prev_accel_constraint, personality=sm['selfdriveState'].personality)
     self.mpc.set_cur_state(self.v_desired_filter.x, self.a_desired)
-    radar_state = sm['radarState']
-    if self.vf_lead_accel is not None:
-      # VinFast: a radar lead-accel spike that neither the camera nor the radar's own speed
-      # shows does not drive the MPC (see vf_lead_accel).
-      model_leads = sm['modelV2'].leadsV3
-      a_lead_k = self.vf_lead_accel.update(radar_state.leadOne, model_leads[0] if len(model_leads) else None,
-                                           v_ego, self.fcw)
-      if a_lead_k != radar_state.leadOne.aLeadK:
-        radar_state = RadarStateView(radar_state, a_lead_k)
-    self.mpc.update(radar_state, v_cruise, personality=sm['selfdriveState'].personality,
+    self.mpc.update(sm['radarState'], v_cruise, personality=sm['selfdriveState'].personality,
                     t_follow=t_follow, t_danger=t_danger)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
