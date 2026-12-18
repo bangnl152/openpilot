@@ -26,6 +26,17 @@ Smoothness comes first, since it rides on every curve:
   same jerk limit rather than at once. Only a driver override (lateral
   inactive) drops the correction at once: the driver has the wheel then.
 
+Room on the side it pushes toward (route 000000bc, 18/12, a left bend R 43 m):
+the model kept cutting, so the guard kept easing the bend while the car itself
+drifted past the lane centre; then the lines faded (prob 0.1-0.3), the hold
+and the slow let-go kept pushing outward and the body came within 0.1 m of
+the outside line before the driver took over. So the correction is scaled by
+the room the car has right now, from any line seen at all (prob >= SEEN_PROB):
+none once the body is ROOM_PAST_CENTRE past the lane centre toward the push or
+within ROOM_MIN of that line. With no line seen on the push side, that line is
+put UNSEEN_WIDTH from the other one; with no line seen at all, no push. The
+scale drops fast (ROOM_RATE_DOWN) and comes back slowly.
+
 It only acts in real curves, and never during a lane change, with a blinker
 on or with lateral inactive (a driver override drops latActive).
 
@@ -68,6 +79,16 @@ HOLD_S = 0.8              # s: keep the target through a lane line flickering un
 # inside of a bend pushes the car over the line)
 OFFSET_FADE_START = 0.002
 OFFSET_FADE_END = 0.004
+
+# room on the side the correction pushes toward, at NOW_X, from lines seen at all
+SEEN_PROB = 0.3
+ROOM_CENTRE_START = 0.05  # m past the lane centre toward the push: the push starts to shrink
+ROOM_PAST_CENTRE = 0.2    # ... and is gone
+ROOM_MIN = 0.3            # m from that line: no push left
+ROOM_FULL = 0.6           # m from that line: full push
+ROOM_RATE_DOWN = 2.0      # 1/s
+ROOM_RATE_UP = 1.0        # 1/s
+UNSEEN_WIDTH = 3.0        # m: a lane narrower than DEFAULT_WIDTH, to be safe, when the push side's line is not seen
 
 PARAM_PATH = Path("/data/params/d/VfCurveGuard")
 PARAM_CHECK_FRAMES = 100
@@ -113,6 +134,7 @@ class CurveGuard:
     self.raw_target = 0.0
     self.active = False
     self._held = 0.0
+    self.room = 1.0         # share of the correction the room on the push side allows
 
   def reset(self) -> None:
     self.correction = 0.0
@@ -120,6 +142,37 @@ class CurveGuard:
     self.raw_target = 0.0
     self.active = False
     self._held = 0.0
+    self.room = 1.0
+
+  @staticmethod
+  def _room(model_v2, push_right: bool) -> float:
+    """0..1: how much of a push to the right (push_right) or left the car's position right now allows."""
+    try:
+      lines = model_v2.laneLines
+      probs = np.asarray(model_v2.laneLineProbs, dtype=float)
+      if len(lines) < 3 or probs.size < 3:
+        return 0.0
+
+      def body_gap(i, side):
+        if not (np.isfinite(probs[i]) and probs[i] >= SEEN_PROB):
+          return None
+        line = _line(lines, i)
+        y = _at(line, NOW_X) if line is not None else None
+        return None if y is None else y * side - HALF_WIDTH
+
+      toward = body_gap(2, 1.0) if push_right else body_gap(1, -1.0)
+      away = body_gap(1, -1.0) if push_right else body_gap(2, 1.0)
+      if toward is None:
+        if away is None:
+          return 0.0                       # no line seen at all: do not push
+        toward = UNSEEN_WIDTH - 2 * HALF_WIDTH - away   # a narrow lane, to be safe
+      room = float(np.clip((toward - ROOM_MIN) / (ROOM_FULL - ROOM_MIN), 0.0, 1.0))
+      if away is not None and MIN_WIDTH <= toward + away + 2 * HALF_WIDTH <= MAX_WIDTH:
+        past = 0.5 * (away - toward)       # the body's offset from the lane centre toward the push
+        room = min(room, float(np.clip((ROOM_PAST_CENTRE - past) / (ROOM_PAST_CENTRE - ROOM_CENTRE_START), 0.0, 1.0)))
+      return room
+    except (AttributeError, IndexError, TypeError, ValueError):
+      return 0.0
 
   def _target(self, model_curvature: float, model_v2, v_ego: float) -> tuple[float, bool]:
     """The correction this frame calls for (before smoothing), and whether the lines were good enough to tell.
@@ -243,4 +296,9 @@ class CurveGuard:
     growing = abs(self.target) > abs(self.correction) and self.target * self.correction >= 0.0
     step = (JERK_UP if growing else JERK_DOWN) / v ** 2 * dt
     self.correction += float(np.clip(self.target - self.correction, -step, step))
-    return model_curvature + self.correction
+
+    # only as much as the room on the side it pushes toward allows (a positive curvature moves right)
+    room = self._room(model_v2, self.correction > 0.0) if self.correction != 0.0 else 1.0
+    rate = ROOM_RATE_DOWN if room < self.room else ROOM_RATE_UP
+    self.room += float(np.clip(room - self.room, -rate * dt, rate * dt))
+    return model_curvature + self.correction * self.room
