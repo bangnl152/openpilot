@@ -228,8 +228,6 @@ def make_supercombo_input_queues(input_shapes, frame_skip, device):
 
 PACKED_WARP_INPUTS = ['tfm', 'big_tfm']
 PACKED_POLICY_INPUTS = ['img_q', 'big_img_q', 'feat_q', 'desire_q', 'packed_npy_inputs']
-# Same policy kwargs the stock compiler jits with; model_adapters filters its queues by this.
-POLICY_INPUTS = ['feat_q', 'desire_q', 'desire', 'traffic_convention', 'action_t']
 
 
 def get_packed_npy_shapes(input_shapes, is_supercombo=False):
@@ -282,49 +280,6 @@ def make_packed_input_queues(input_shapes, frame_skip, device, is_supercombo=Fal
     'packed_npy_inputs': Tensor(packed, device='NPY').realize(),
     'tfm': Tensor(npy['tfm'], device='NPY').realize(),
     'big_tfm': Tensor(npy['big_tfm'], device='NPY').realize(),
-  }
-
-  if (fb := input_shapes.get('features_buffer')) is not None:
-    feat_dim = math.prod(fb[2:])
-    feat_q_len = frame_skip * fb[1] if is_supercombo else frame_skip * (fb[1] - 1) + 1
-    input_queues['feat_q'] = Tensor(np.zeros((feat_q_len, fb[0], feat_dim), dtype=np.float32), device=device).contiguous().realize()
-
-  return input_queues, npy
-
-
-def make_fused_input_queues(input_shapes, frame_skip, device, frame_bytes, is_supercombo=False):
-  """Queues for fused run_model pkls where warp and model share one JIT and tfm,
-  scalars, prev_feat, and both NV12 frames are packed into one uint8 buffer."""
-  road_key = next((k for k in sorted(input_shapes) if 'img' in k and 'big' not in k), None)
-  desire_key = _detect_desire_key(input_shapes)
-  if road_key is None or desire_key is None:
-    raise ValueError(f"Cannot determine road image / desire keys from {list(input_shapes)}")
-
-  img_shape = input_shapes[road_key]
-  n_frames = img_shape[1] // 6
-  img_buf_shape = (frame_skip * (n_frames - 1) + 1, 6, img_shape[2], img_shape[3])
-  desire_shape = input_shapes[desire_key]
-
-  float_shapes, _ = get_packed_npy_shapes(input_shapes, is_supercombo=is_supercombo)
-  specs = [('tfm', (3, 3), np.float32), ('big_tfm', (3, 3), np.float32)]
-  specs += [(k, s, np.float32) for k, s in float_shapes.items()]
-  specs += [('frame', (frame_bytes,), np.uint8), ('big_frame', (frame_bytes,), np.uint8)]
-
-  total_bytes = sum(int(np.prod(s)) * np.dtype(dt).itemsize for _, s, dt in specs)
-  packed = np.zeros(total_bytes, dtype=np.uint8)
-  npy = {}
-  offset = 0
-  for k, s, dt in specs:
-    nbytes = int(np.prod(s)) * np.dtype(dt).itemsize
-    npy[k] = packed[offset:offset + nbytes].view(dt).reshape(s)
-    offset += nbytes
-
-  input_queues = {
-    'img_q': Tensor(np.zeros(img_buf_shape, dtype=np.uint8), device=device).contiguous().realize(),
-    'big_img_q': Tensor(np.zeros(img_buf_shape, dtype=np.uint8), device=device).contiguous().realize(),
-    'desire_q': Tensor(np.zeros((frame_skip * desire_shape[1], desire_shape[0], desire_shape[2]), dtype=np.float32),
-                       device=device).contiguous().realize(),
-    'packed_npy_inputs': Tensor(packed, device='NPY').realize(),
   }
 
   if (fb := input_shapes.get('features_buffer')) is not None:
