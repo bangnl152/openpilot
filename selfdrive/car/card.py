@@ -57,6 +57,7 @@ EventName = log.OnroadEvent.EventName
 
 # Production VF8/VF9 are capped at 90°. The port allows more on non-production VF8.
 # VF8 Plus uses the VF6/VF7 speed-dependent angle (180° @0 → 40° @100+ km/h), so it is not capped here.
+# VF8 Eco is the production VF8 body and uses the same 90° cap.
 VINFAST_STEER_ANGLE_MAX = {"VINFAST_VF8": 90.0, "VINFAST_VF8_ECO": 90.0, "VINFAST_VF9": 90.0}
 
 # VF9 is packaged with a 7/5/3 deg-per-step slew (~700 deg/s at standstill), which chases
