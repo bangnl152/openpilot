@@ -131,10 +131,14 @@ def test_stays_out(tmp_path, case):
 
 
 def test_unsure_outside_line_uses_a_default_width(tmp_path):
+  # the target is worked out with a default lane width ...
   g = _guard(tmp_path)
   k = -0.012
   out = _settle(g, k, _model(k, -1.0, probs=(0.9, 0.2)))
-  assert out - k > 0
+  assert g.correction > 0
+  # ... but toward a line it cannot see, it only pushes while the body is near the inside line
+  # (0.7 m off it here: in a 3.0 m lane that would already be past the centre)
+  assert out == pytest.approx(k)
 
 
 @pytest.mark.parametrize("v_kph", [30, 50, 80])
@@ -258,3 +262,65 @@ def test_line_flicker_holds_the_correction(tmp_path):
   for _ in range(400):                      # it stays unsure: the hold ends and it lets go
     g.update(k, unsure, _V, True)
   assert g.correction < before
+
+
+def _held_outward(tmp_path, k=-0.012):
+  """A guard pushing a left bend outward (path cutting 1 m), car centred: its correction is built up."""
+  g = _guard(tmp_path)
+  for _ in range(400):
+    g.update(k, _model(k, -1.0), _V, True)
+  assert g.correction > 0 and g.room == pytest.approx(1.0)
+  return g
+
+
+@pytest.mark.parametrize("left, right", [
+  (-2.05, 1.35),    # body 0.35 m past the lane centre toward the outside line
+  (-2.6, 1.2),      # body 0.2 m off the outside line in a wide lane
+])
+def test_no_push_toward_a_line_the_car_is_already_near(tmp_path, left, right):
+  # route 000000bc 18/12: the model kept cutting a left bend, the guard kept easing it while the car
+  # drifted past the centre, and the body came within 0.1 m of the outside line
+  k = -0.012
+  g = _held_outward(tmp_path, k)
+  model = _model(k, -1.0, left=left, right=right)
+  out = k
+  for _ in range(100):                      # 1 s
+    out = g.update(k, model, _V, True)
+  assert g.room == pytest.approx(0.0)
+  assert out == pytest.approx(k)
+
+
+def test_no_push_with_no_line_seen(tmp_path):
+  # the lines fade out (prob 0.1-0.25) mid-correction: the hold must not keep pushing blind
+  k = -0.012
+  g = _held_outward(tmp_path, k)
+  faded = _model(k, -1.0, probs=(0.15, 0.2))
+  prev = g.update(k, faded, _V, True) - k
+  for _ in range(60):
+    out = g.update(k, faded, _V, True) - k
+    # it lets go fast, but in steps no bigger than the room rate allows
+    assert abs(out - prev) <= (G.ROOM_RATE_DOWN * G.DT_CTRL + 1e-3) * abs(g.correction) + G.JERK_UP / _V ** 2 * G.DT_CTRL + 1e-9
+    prev = out
+  assert prev == pytest.approx(0.0, abs=1e-9)
+
+
+def test_unseen_push_side_still_pushes_off_the_inside_line(tmp_path):
+  # the outside line is not seen, but the body sits 0.2 m off the inside line: keep easing the bend
+  k = -0.012
+  g = _guard(tmp_path)
+  model = _model(k, -1.0, left=-1.2, right=2.2, probs=(0.9, 0.1))
+  out = _settle(g, k, model)
+  assert g.room == pytest.approx(1.0)
+  assert out - k > 0
+
+
+def test_room_comes_back_slowly(tmp_path):
+  k = -0.012
+  g = _held_outward(tmp_path, k)
+  past = _model(k, -1.0, left=-2.05, right=1.35)
+  for _ in range(100):
+    g.update(k, past, _V, True)
+  assert g.room == pytest.approx(0.0)
+  for _ in range(50):                       # back near the centre for 0.5 s
+    g.update(k, _model(k, -1.0), _V, True)
+  assert g.room == pytest.approx(50 * G.ROOM_RATE_UP * G.DT_CTRL, abs=0.02)
