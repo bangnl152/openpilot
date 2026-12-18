@@ -7,15 +7,7 @@ See the LICENSE.md file in the root directory for more details.
 from enum import IntEnum
 
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.cruise_sub_layouts.speed_limit_settings import SpeedLimitSettingsLayout
-from openpilot.selfdrive.controls.lib.vn_follow import set_vn_follow, vn_follow_enabled
-from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.brands.vinfast import (
-  DESC,
-  FOLLOW_DESC,
-  FOLLOW_TITLE,
-  TITLE,
-  _reengage_enabled,
-  _set_reengage,
-)
+from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.brands.vinfast import DESC, TITLE, _reengage_enabled, _set_reengage
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.system.ui.sunnypilot.widgets.list_view import toggle_item_sp, option_item_sp, simple_button_item_sp
@@ -28,14 +20,14 @@ class PanelType(IntEnum):
   SLA = 1
 
 
-ICBM_DESC = tr_noop("When enabled, qmpilot will attempt to manage the built-in cruise control buttons " +
+ICBM_DESC = tr_noop("When enabled, sunnypilot will attempt to manage the built-in cruise control buttons " +
                     "by emulating button presses for limited longitudinal control.")
 ICMB_UNAVAILABLE = tr_noop("Intelligent Cruise Button Management is currently unavailable on this platform.")
-ICMB_UNAVAILABLE_LONG_AVAILABLE = tr_noop("Disable the qmpilot Longitudinal Control (alpha) toggle to allow Intelligent Cruise Button Management.")
-ICMB_UNAVAILABLE_LONG_UNAVAILABLE = tr_noop("qmpilot Longitudinal Control is the default longitudinal control for this platform.")
+ICMB_UNAVAILABLE_LONG_AVAILABLE = tr_noop("Disable the sunnypilot Longitudinal Control (alpha) toggle to allow Intelligent Cruise Button Management.")
+ICMB_UNAVAILABLE_LONG_UNAVAILABLE = tr_noop("sunnypilot Longitudinal Control is the default longitudinal control for this platform.")
 
 ACC_ENABLED_DESCRIPTION = tr_noop("Enable custom Short & Long press increments for cruise speed increase/decrease.")
-ACC_NOLONG_DESCRIPTION = tr_noop("This feature can only be used with qmpilot longitudinal control enabled.")
+ACC_NOLONG_DESCRIPTION = tr_noop("This feature can only be used with sunnypilot longitudinal control enabled.")
 ACC_PCMCRUISE_DISABLED_DESCRIPTION = tr_noop("This feature is not supported on this platform due to vehicle limitations.")
 ONROAD_ONLY_DESCRIPTION = tr_noop("Start the vehicle to check vehicle compatibility.")
 
@@ -56,13 +48,6 @@ class CruiseLayout(Widget):
       description=lambda: tr(DESC),
       initial_state=_reengage_enabled(),
       callback=_set_reengage,
-      enabled=lambda: not ui_state.engaged,
-    )
-    self.vf_follow_toggle = toggle_item_sp(
-      title=lambda: tr(FOLLOW_TITLE),
-      description=lambda: tr(FOLLOW_DESC),
-      initial_state=vn_follow_enabled(),
-      callback=set_vn_follow,
       enabled=lambda: not ui_state.engaged,
     )
 
@@ -108,12 +93,11 @@ class CruiseLayout(Widget):
 
     self.dec_toggle = toggle_item_sp(
       title=tr("Enable Dynamic Experimental Control"),
-      description=tr("Enable toggle to allow the model to determine when to use qmpilot ACC or qmpilot End to End Longitudinal."),
+      description=tr("Enable toggle to allow the model to determine when to use sunnypilot ACC or sunnypilot End to End Longitudinal."),
       param="DynamicExperimentalControl")
 
     items = [
       self.vf_reengage_toggle,
-      self.vf_follow_toggle,
       self.icbm_toggle,
       self.dec_toggle,
       self.scc_v_toggle,
@@ -136,7 +120,6 @@ class CruiseLayout(Widget):
     self._scroller.show_event()
     self.icbm_toggle.show_description(True)
     self.custom_acc_toggle.show_description(True)
-    self.vf_follow_toggle.action_item.set_state(vn_follow_enabled())
 
   def _set_current_panel(self, panel: PanelType):
     self._current_panel = panel

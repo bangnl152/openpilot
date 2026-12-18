@@ -3430,10 +3430,6 @@ msgstr "đang khởi động"
 msgid "starting..."
 msgstr "đang khởi động..."
 
-#: ../pythonpath/openpilot/selfdrive/ui/sunnypilot/mici/layouts/models.py
-msgid "stock model"
-msgstr "mô hình gốc"
-
 #: ../pythonpath/openpilot/selfdrive/ui/mici/layouts/settings/device.py
 msgid "subscribed"
 msgstr "đã đăng ký"

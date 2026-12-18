@@ -10,7 +10,6 @@ import os
 import time
 
 import aiohttp
-from openpilot.common.file_chunker import CHUNK_SIZE
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
@@ -19,16 +18,8 @@ from openpilot.system.hardware.hw import Paths
 from cereal import messaging, custom
 from openpilot.selfdrive.modeld.helpers import chestnut_present
 from openpilot.sunnypilot.models.fetcher import ModelFetcher
-from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_CHESTNUT, ACTIVE_BUNDLE_QCOM, _bundle_is_valid_locally, get_active_bundle, validate_active_bundle, verify_file
+from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_CHESTNUT, ACTIVE_BUNDLE_QCOM, get_active_bundle, validate_active_bundle, verify_file
 from openpilot.sunnypilot.models.model_name import DEFAULT_BIG_MODEL_REF, DEFAULT_MODEL_REF
-
-# aiohttp's default total timeout is 5 minutes. A 45 MB chunk on this link
-# takes about that long, so a stall aborted the bundle, deleted every chunk
-# and the manager started the older default model from zero.
-_DOWNLOAD_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=180)
-
-# Cinque Terre V2 stays selected. Do not auto-switch to ETCW (ED).
-_FALLBACK_FUSED_BIG_MODEL_REF = "37bfa1413edcdc2e8844984b83727c33f81d8f46"
 
 
 class ModelManagerSP:
@@ -71,73 +62,40 @@ class ModelManagerSP:
     return max(1, int(eta))  # Return at least 1 second if download is ongoing
 
   async def _download_file(self, url: str, path: str, model) -> None:
-    """Downloads a single file with Range resume and progress tracking"""
+    """Downloads a file with progress tracking"""
     self._download_start_times[model.fileName] = time.monotonic()
-    part_path = f"{path}.part"
-    bytes_downloaded = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
-    total_size = 0
 
-    for attempt in range(8):
-      headers = {"Range": f"bytes={bytes_downloaded}-"} if bytes_downloaded > 0 else {}
-      try:
-        async with aiohttp.ClientSession(timeout=_DOWNLOAD_TIMEOUT) as session:
-          async with session.get(url, headers=headers) as response:
-            if response.status == 416:
-              break
-            response.raise_for_status()
-            if response.status == 206:
-              cr = response.headers.get("content-range", "")
-              if "/" in cr:
-                total_size = int(cr.rsplit("/", 1)[1])
-              mode = "ab"
-            else:
-              bytes_downloaded = 0
-              total_size = int(response.headers.get("content-length", 0))
-              mode = "wb"
+    async with aiohttp.ClientSession() as session:
+      async with session.get(url) as response:
+        response.raise_for_status()
+        total_size = int(response.headers.get("content-length", 0))
+        bytes_downloaded = 0
 
-            with open(part_path, mode) as f:
-              async for chunk in response.content.iter_chunked(self._chunk_size):  # type: bytes
-                f.write(chunk)
-                bytes_downloaded += len(chunk)
+        with open(path, 'wb') as f:
+          async for chunk in response.content.iter_chunked(self._chunk_size):  # type: bytes
+            f.write(chunk)
+            bytes_downloaded += len(chunk)
 
-                if self.params.get("ModelManager_DownloadIndex") is None:
-                  raise Exception("Download cancelled")
+            if self.params.get("ModelManager_DownloadIndex") is None:
+              raise Exception("Download cancelled")
 
-                if total_size > 0:
-                  progress = min(99.9, (bytes_downloaded / total_size) * 100)
-                  model.downloadProgress.status = custom.ModelManagerSP.DownloadStatus.downloading
-                  model.downloadProgress.progress = progress
-                  model.downloadProgress.eta = self._calculate_eta(model.fileName, progress)
-                  self._sync_artifact_progress(model)
-                  self._report_status()
-        if total_size == 0 or bytes_downloaded >= total_size:
-          break
-      except Exception as e:
-        if "Download cancelled" in str(e) or attempt == 7:
-          raise
-        cloudlog.warning(f"Retrying {model.fileName} from byte {bytes_downloaded} ({attempt + 1}/8): {e}")
-        await asyncio.sleep(2)
+            if total_size > 0:
+              progress = (bytes_downloaded / total_size) * 100
+              model.downloadProgress.status = custom.ModelManagerSP.DownloadStatus.downloading
+              model.downloadProgress.progress = progress
+              model.downloadProgress.eta = self._calculate_eta(model.fileName, progress)
+              self._sync_artifact_progress(model)
+              self._report_status()
 
-    os.replace(part_path, path)
-    # Remove any stale chunked files for the same filename so open_file_chunked reads the single file
-    parent = os.path.dirname(path)
-    base = os.path.basename(path)
-    for name in os.listdir(parent):
-      if name.startswith(f"{base}.chunk"):
-        try:
-          os.remove(os.path.join(parent, name))
-        except OSError:
-          pass
-
-    # Clean up start time after download completes
-    self._download_start_times.pop(model.fileName, None)
+        # Clean up start time after download completes
+        del self._download_start_times[model.fileName]
 
   async def _download_chunked(self, base_url: str, base_path: str, artifact) -> None:
     from openpilot.common.file_chunker import get_manifest_path, get_chunk_name
     manifest_url = get_manifest_path(base_url)
     manifest_path = get_manifest_path(base_path)
 
-    async with aiohttp.ClientSession(timeout=_DOWNLOAD_TIMEOUT) as session:
+    async with aiohttp.ClientSession() as session:
       async with session.get(manifest_url) as resp:
         if resp.status == 404:
           raise FileNotFoundError
@@ -149,18 +107,8 @@ class ModelManagerSP:
     for i in range(num_chunks):
       chunk_url = get_chunk_name(base_url, i, num_chunks)
       chunk_path = get_chunk_name(base_path, i, num_chunks)
-      # Full chunks are exactly CHUNK_SIZE. Keep one that already finished so a
-      # timeout does not fetch it again. The last chunk is smaller.
-      if i < num_chunks - 1 and os.path.isfile(chunk_path) and os.path.getsize(chunk_path) == CHUNK_SIZE:
-        progress = min(99, (i + 1) / num_chunks * 100)
-        artifact.downloadProgress.status = custom.ModelManagerSP.DownloadStatus.downloading
-        artifact.downloadProgress.progress = progress
-        artifact.downloadProgress.eta = self._calculate_eta(artifact.fileName, progress)
-        self._sync_artifact_progress(artifact)
-        self._report_status()
-        continue
       chunk_downloaded = 0
-      async with aiohttp.ClientSession(timeout=_DOWNLOAD_TIMEOUT) as session:
+      async with aiohttp.ClientSession() as session:
         async with session.get(chunk_url) as response:
           response.raise_for_status()
           chunk_size = int(response.headers.get("content-length", 0))
@@ -218,11 +166,9 @@ class ModelManagerSP:
 
     except Exception as e:
       cloudlog.error(f"Error downloading {filename}: {str(e)}")
-      # Keep finished chunks and the manifest. The last chunk is smaller than
-      # CHUNK_SIZE, and deleting it forced a fresh download on the next boot.
-      part_path = f"{full_path}.part"
-      if os.path.isfile(part_path):
-        os.remove(part_path)
+      for f in [full_path] + [p for p in (os.path.join(destination_path, f) for f in os.listdir(destination_path)) if filename in p]:
+        if os.path.isfile(f):
+          os.remove(f)
       artifact.downloadProgress.status = custom.ModelManagerSP.DownloadStatus.failed
       artifact.downloadProgress.eta = 0
       self._sync_artifact_progress(artifact)
@@ -309,12 +255,8 @@ class ModelManagerSP:
             if match is not None:
               self.params.put("ModelManager_DownloadIndex", int(match.index))
           elif chestnut_present() and get_active_bundle(self.params, chestnut=True) is None:
-            match = next((bundle for bundle in big_models if bundle.ref == _FALLBACK_FUSED_BIG_MODEL_REF), None)
-            if match is not None and _bundle_is_valid_locally(match):
-              self.params.put(ACTIVE_BUNDLE_CHESTNUT, match.to_dict(), block=True)
-              cloudlog.warning(f"restored on-disk chestnut model {match.displayName}")
-            elif match is not None:
-              cloudlog.warning(f"auto-selecting chestnut model {match.displayName} ({match.ref[:12]})")
+            match = next((bundle for bundle in big_models if bundle.ref == DEFAULT_BIG_MODEL_REF), None)
+            if match is not None:
               self.params.put("ModelManager_DownloadIndex", int(match.index))
 
         if (index_to_download := self.params.get("ModelManager_DownloadIndex")) is not None:

@@ -41,17 +41,10 @@ class FitLabel(UnifiedLabel):
     super().set_text(text)
 
 class CurrentModelInfo(Widget):
-  # Active row stays large; stock + cache use a compact pitch so 3 rows still fit C4.
-  _BASE_HEIGHT = 168
-  _SUB_ROW = 50
-  _SUB_TEXT_OFFSET = 28
-  _ACTIVE_BOTTOM = 84  # y offset where compact rows begin
-
   def __init__(self):
     super().__init__()
 
-    self.set_rect(rl.Rectangle(0, 0, 360, self._BASE_HEIGHT))
-    self._show_stock = False
+    self.set_rect(rl.Rectangle(0, 0, 360, 180))
 
     header_color = rl.Color(255, 255, 255, int(255 * 0.9))
     subheader_color = rl.Color(255, 255, 255, int(255 * 0.9 * 0.65))
@@ -60,46 +53,20 @@ class CurrentModelInfo(Widget):
     default_text = f"{DEFAULT_MODEL} (Default)".lower()
     self.current_model_text = UnifiedLabel(default_text, 32, max_width=max_width, text_color=subheader_color, font_weight=FontWeight.ROMAN, scroll=True)
 
-    # Compact secondary rows (stock / cache / jetlink overrides)
-    self.stock_header = FitLabel(tr("stock model"), 30, min_font_size=20, max_width=max_width,
-                                 text_color=header_color, font_weight=FontWeight.DISPLAY)
-    self.stock_text = UnifiedLabel(default_text, 22, max_width=max_width, text_color=subheader_color,
-                                   font_weight=FontWeight.ROMAN, scroll=True)
-
-    self.info_header = FitLabel(tr("cache size"), 30, min_font_size=20, max_width=max_width,
-                                text_color=header_color, font_weight=FontWeight.DISPLAY)
-    self.info_text = UnifiedLabel("0 mb", 22, max_width=max_width, text_color=subheader_color, font_weight=FontWeight.ROMAN)
-
-  def set_stock_visible(self, visible: bool, name: str = "") -> None:
-    self._show_stock = visible
-    if visible and name:
-      self.stock_text.set_text(name)
-    height = self._BASE_HEIGHT + (self._SUB_ROW if visible else 0)
-    if abs(self._rect.height - height) > 0.5:
-      self.set_rect(rl.Rectangle(self._rect.x, self._rect.y, self._rect.width, height))
+    self.info_header = FitLabel(tr("cache size"), 48, max_width=max_width, text_color=header_color, font_weight=FontWeight.DISPLAY)
+    self.info_text = UnifiedLabel("0 mb", 32, max_width=max_width, text_color=subheader_color, font_weight=FontWeight.ROMAN)
 
   def _render(self, _):
-    x = self._rect.x + 20
-    y = self._rect.y
-
-    self.current_model_header.set_position(x, y - 10)
+    self.current_model_header.set_position(self._rect.x + 20, self._rect.y - 10)
     self.current_model_header.render()
 
-    self.current_model_text.set_position(x, y + 68 - 25)
+    self.current_model_text.set_position(self._rect.x + 20, self._rect.y + 68 - 25)
     self.current_model_text.render()
 
-    row_y = y + self._ACTIVE_BOTTOM
-    if self._show_stock:
-      self.stock_header.set_position(x, row_y)
-      self.stock_header.render()
-      self.stock_text.set_position(x, row_y + self._SUB_TEXT_OFFSET)
-      self.stock_text.render()
-      row_y += self._SUB_ROW
-
-    self.info_header.set_position(x, row_y)
+    self.info_header.set_position(self._rect.x + 20, self._rect.y + 114 - 30)
     self.info_header.render()
 
-    self.info_text.set_position(x, row_y + self._SUB_TEXT_OFFSET)
+    self.info_text.set_position(self._rect.x + 20, self._rect.y + 161 - 25)
     self.info_text.render()
 
 # wifi: the network mode, which carries a phone on an Ethernet cable as well as on Wi-Fi
@@ -149,14 +116,10 @@ class ModelsLayoutMici(NavScroller):
 
     self.jetlink_toggle = AcceleratorLinkToggle()
 
-    self.refresh_models_btn = BigButton(tr("refresh model list"))
-    self.refresh_models_btn.set_click_callback(self._refresh_models)
-
     self.cancel_download_btn = BigButton(tr("cancel download"))
     self.cancel_download_btn.set_click_callback(lambda: ui_state.params.remove("ModelManager_DownloadIndex"))
 
-    self.main_items = [self.current_model_info, self.select_model_btn, self.jetlink_toggle,
-                       self.refresh_models_btn, self.cancel_download_btn]
+    self.main_items = [self.current_model_info, self.select_model_btn, self.jetlink_toggle, self.cancel_download_btn]
     self._scroller.add_widgets(self.main_items)
 
   @property
@@ -195,24 +158,15 @@ class ModelsLayoutMici(NavScroller):
     default_btn.set_click_callback(self._select_default)
     folder_buttons.append(default_btn)
 
-    # Same folder set as the big-screen TreeOptionDialog: favorites first, then
-    # every catalog folder by newest bundle index. The old allow-list (release /
-    # master / favorites only) hid chestnut groups like "2026 Deep RL Models".
     for folder in sorted(folders.keys(), key=lambda f: max((bundle.index for bundle in folders[f]), default=-1), reverse=True):
-      if not folder:
-        continue
-      label = folder.lower()
-      btn = BigButton(label)
-      btn.set_click_callback(lambda f=folder: self._select_folder(f))
-      if folder.lower() == "favorites":
-        folder_buttons.insert(0, btn)
-      else:
-        folder_buttons.append(btn)
+      if folder.lower() in ["release models", "master models", "favorites"]:
+        btn = BigButton(folder.lower())
+        btn.set_click_callback(lambda f=folder: self._select_folder(f))
+        if folder.lower() == "favorites":
+          folder_buttons.insert(0, btn)
+        else:
+          folder_buttons.append(btn)
     self._show_selection_view(folder_buttons, self._reset_main_view)
-
-  def _refresh_models(self):
-    ui_state.params.put("ModelManager_LastSyncTime", 0)
-    ui_state.params.put("ModelManager_LastSyncTimeChestnut", 0)
 
   def _select_model(self, bundle):
     ui_state.params.put("ModelManager_DownloadIndex", bundle.index)
@@ -272,15 +226,8 @@ class ModelsLayoutMici(NavScroller):
     self._was_downloading = is_downloading
 
     self.current_model_info.current_model_header.set_text(tr("active model"))
-    stock_name = manager.activeBundle.displayName.lower() if manager.activeBundle.ref else f"{DEFAULT_MODEL} (Default)".lower()
-    # Prefer the chestnut big-model selection whenever one is stored, so the
-    # picker still shows Fairy Tale / Warthog / etc. with the eGPU unplugged.
-    driving_name = (getattr(ui_state, "chestnut_model_name", "") or "").strip()
-    model_text = driving_name.lower() if driving_name else stock_name
+    model_text = manager.activeBundle.displayName.lower() if manager.activeBundle.ref else f"{DEFAULT_MODEL} (Default)".lower()
     self.current_model_info.current_model_text.set_text(model_text)
-    show_stock = bool(driving_name) and driving_name.lower() != stock_name
-    self.current_model_info.set_stock_visible(show_stock, stock_name)
-    # Always keep cache size visible; stock (when chestnut differs) is its own row.
     self.current_model_info.info_header.set_text(tr("cache size"))
     self.current_model_info.info_text.set_text(f"{ModelsLayout.calculate_cache_size():.2f} MB")
 
@@ -307,7 +254,6 @@ class ModelsLayoutMici(NavScroller):
         self.current_model_info.info_text.set_text(tr("waiting for host"))
 
     if manager.selectedBundle and manager.selectedBundle.status == custom.ModelManagerSP.DownloadStatus.failed:
-      self.current_model_info.set_stock_visible(False)
       self.current_model_info.info_header.set_text(tr("error") + self._download_progress)
       self.current_model_info.info_text.set_text(tr("download failed"))
 
@@ -325,7 +271,6 @@ class ModelsLayoutMici(NavScroller):
                           custom.ModelManagerSP.DownloadStatus.cached):
           progress += 100.0
 
-      self.current_model_info.set_stock_visible(False)
       self.current_model_info.current_model_header.set_text(tr("downloading"))
       self.current_model_info.current_model_header._shimmer = True
       self.current_model_info.current_model_text.set_text(f"{manager.selectedBundle.internalName.lower()}")

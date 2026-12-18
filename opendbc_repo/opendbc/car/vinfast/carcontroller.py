@@ -41,20 +41,18 @@ sys.modules[__name__] = _mod
 # → VinFastReengage turns it off; the car then waits for Resume at every stop.
 from pathlib import Path as _Path
 
-from opendbc.car.vinfast import steer_torque
 from opendbc.car.vinfast.reengage import LEAD_CLASS_CLOSING, LEAD_CLASS_CRITICAL, VinFastReengage
-from opendbc.car.vinfast.steer_torque import is_vf6_platform
 
 # VF6 / VF7 Plus / VF8 Plus share the FCAM InfoCAN leads and the hybrid ACC path.
 VF6_PLATFORM = {"VINFAST_VF6", "VINFAST_VF7_PLUS", "VINFAST_VF8_PLUS"}
-CREEP_FINGERPRINTS = {"VINFAST_VF8", "VINFAST_VF8_ECO", "VINFAST_VF9"} | VF6_PLATFORM
+CREEP_FINGERPRINTS = {"VINFAST_VF8", "VINFAST_VF9"} | VF6_PLATFORM
 # Added to every personality's creep gap. The VF9 stop at 4.6 m (683068420a0d15ba 00000010/37)
 # sat too close from the driver's seat; VF8 follows the same gaps. The VF6 InfoCAN range matches
 # the bumper-mounted corner radars within 0.1 m at rest (683068420a0d15ba 0000002b, segs 2-11),
 # so its gaps are real: the planner rested at 5.4-6.6 m and the driver nudged up to 3.1-4.4 m by
 # hand. The VF6 platform creeps from 4.5 m and rests near 3.6 m on aggressive.
-CREEP_GAP_OFFSET_M = {"VINFAST_VF8": 1.0, "VINFAST_VF8_ECO": 1.0, "VINFAST_VF9": 1.0, **{fp: -1.5 for fp in VF6_PLATFORM}}
-RESUME_FINGERPRINTS = {"VINFAST_VF8", "VINFAST_VF8_ECO", "VINFAST_VF9"} | VF6_PLATFORM
+CREEP_GAP_OFFSET_M = {"VINFAST_VF8": 1.0, "VINFAST_VF9": 1.0, **{fp: -1.5 for fp in VF6_PLATFORM}}
+RESUME_FINGERPRINTS = {"VINFAST_VF8", "VINFAST_VF9"} | VF6_PLATFORM
 # The VF6 delivers about half the commanded accel for the first 1.5 s off the line, and the
 # 0.6 launch hold sat under a planner asking for 0.7-1.6 (000003fe, 401.7 s / 1631.7 s).
 LAUNCH_FOLLOW_FINGERPRINTS = VF6_PLATFORM
@@ -66,7 +64,7 @@ RANGE_CONFIRMS_AWAY_FINGERPRINTS = VF6_PLATFORM
 LEAVE_FAR_DREL_M = {fp: 7.0 for fp in VF6_PLATFORM}
 # The planner's stop-follow (vf_stop_follow) drops the stop behind a lead moving off; the launch takes
 # its accel inside the MPC gap and a stop object 0.5 m out and moving counts as leaving.
-STOP_FOLLOW_FINGERPRINTS = VF6_PLATFORM | {"VINFAST_VF8", "VINFAST_VF8_ECO", "VINFAST_VF9"}
+STOP_FOLLOW_FINGERPRINTS = VF6_PLATFORM | {"VINFAST_VF8", "VINFAST_VF9"}
 CREEP_STOP_LATCH_FINGERPRINTS = VF6_PLATFORM
 
 
@@ -174,26 +172,8 @@ class CarController:
     self._leave_far_drel = LEAVE_FAR_DREL_M.get(fingerprint)
     self._creep_stop_latches = fingerprint in CREEP_STOP_LATCH_FINGERPRINTS
     self._stop_follow = fingerprint in STOP_FOLLOW_FINGERPRINTS
-    self._adaptive_torque = is_vf6_platform(fingerprint)
-
-  def _update_adaptive_torque(self, CC, CC_SP, CS):
-    try:
-      out = getattr(CS, "out", CS)
-      plan_accel, lane_change = steer_torque.hint_from_params(getattr(CC_SP, "params", None))
-      steer_torque.ADAPTIVE_TORQUE.update(
-        lat_active=bool(getattr(CC, "latActive", False)),
-        cmd_deg=float(CC.actuators.steeringAngleDeg),
-        actual_deg=float(out.steeringAngleDeg),
-        plan_accel=plan_accel,
-        lane_change=lane_change,
-        steering_pressed=bool(out.steeringPressed),
-      )
-    except (TypeError, ValueError, AttributeError):
-      steer_torque.ADAPTIVE_TORQUE.boost = 0.0
 
   def update(self, CC, CC_SP, CS, now_nanos):
-    if self._adaptive_torque:
-      self._update_adaptive_torque(CC, CC_SP, CS)
     self._reengage_enabled_check += 1
     if self._reengage_enabled_check >= 50:
       self._reengage_enabled_check = 0
@@ -263,8 +243,3 @@ class CarController:
 
   def __getattr__(self, name):
     return getattr(self._impl, name)
-
-
-from opendbc.car.vinfast.long_gate import wrap_car_controller as _wrap_car_controller
-
-_mod.CarController = _wrap_car_controller(_mod.CarController, __name__)
