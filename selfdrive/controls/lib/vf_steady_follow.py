@@ -82,10 +82,6 @@ DROPOUT_RELEASE = 0.5      # [m/s³] then release no faster than this
 DROPOUT_SLOW_S = 3.0       # [s] without a lead, a brake still releases this slowly
 CLOSING_SLOW = -1.0        # [m/s] closing faster than this (cut-in is off past it): a brake
 CLOSING_RELEASE = 0.25     # [m/s³] releases no faster than this, so braking stays one-way
-OVERBRAKE_MARGIN = 1.0     # [m/s²] ... unless the brake held is this much past what the gap needs
-OVERBRAKE_PLAN_GAP = 0.5   # [m/s²] ... and the plan already asks this much less
-OVERBRAKE_RELEASE = 1.5    # [m/s³] then it goes out at this (18/12 06:53: -3.4 held while the plan was at -2.8...-1.2)
-HANDOVER_RELEASE = 1.5     # [m/s³] under MIN_V a brake still held hands over at this, not in one step
 
 # Rates
 RATE_UP = 0.4              # [m/s³] while shaping
@@ -221,13 +217,6 @@ class VfSteadyFollow:
       self.prev_d = None
       self.since_lead += self.dt
 
-    if ENABLED and not (fcw or should_stop or standstill) and v_ego < MIN_V and self.state != 'off' and self.out < a_target:
-      # Under MIN_V the stop modules own the request, but a brake still held hands over
-      # at a fixed rate: -2.1 to -0.4 in one frame was a jolt (18/12 06:53:04).
-      out = min(a_target, self.out + HANDOVER_RELEASE * self.dt)
-      self.state = 'handover' if out < a_target else 'off'
-      self.prev = self.out = out
-      return out
     if not ENABLED or fcw or should_stop or standstill or v_ego < MIN_V:
       self.state = 'off'
       self.prev = self.out = a_target
@@ -278,10 +267,6 @@ class VfSteadyFollow:
         up = DROPOUT_RELEASE
       if lead_on and vrel < CLOSING_SLOW and self.out < DROPOUT_BRAKING:
         up = CLOSING_RELEASE
-        # A brake far past what the gap needs (kinematics, with the minimum gap) goes out
-        # faster: the plan already let go, and holding it only drops us behind the lead.
-        if self.out < -(FLOOR_MARGIN * a_req + OVERBRAKE_MARGIN) and a_target > self.out + OVERBRAKE_PLAN_GAP:
-          up = OVERBRAKE_RELEASE
       out = min(a_target, self.out + up * self.dt)
       state = 'danger' if danger else 'pass'
       self.prev = self.out = out
