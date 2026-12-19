@@ -8,6 +8,7 @@ from pathlib import Path
 
 from openpilot.common.params import Params
 from openpilot.selfdrive.car.vf_car_set_speed import car_set_speed_enabled, set_car_set_speed
+from opendbc.car.vinfast.steer_torque import adaptive_torque_enabled, set_adaptive_torque
 from openpilot.selfdrive.controls.lib.vf_curve_guard import curve_guard_enabled, set_curve_guard
 from openpilot.selfdrive.controls.lib.vn_follow import set_vn_follow, vn_follow_enabled
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.brands.base import BrandSettings
@@ -39,6 +40,11 @@ CURVE_TITLE = tr_noop("VinFast - Curve guard")
 CURVE_DESC = tr_noop(
   "In curves, keep the car's body off both lane lines when the model cuts or runs wide. "
   "Turn this off to let the model steer the curve on its own."
+)
+TORQUE_TITLE = tr_noop("VinFast - Adaptive torque")
+TORQUE_DESC = tr_noop(
+  "In a bend the model holds, raise the steering torque factor (up to 0.8 on VF8/VF9) so the wheel keeps up. "
+  "Drops at once when you hold the wheel, and lets go with the blinker or a lane change. Off by default."
 )
 
 
@@ -95,6 +101,13 @@ class VinFastSettings(BrandSettings):
       callback=set_curve_guard,
       enabled=lambda: not ui_state.engaged,
     )
+    self.torque_toggle = toggle_item_sp(
+      lambda: tr(TORQUE_TITLE),
+      description=lambda: tr(TORQUE_DESC),
+      initial_state=adaptive_torque_enabled(),
+      callback=set_adaptive_torque,
+      enabled=lambda: not ui_state.engaged,
+    )
     self.set_speed_toggle = toggle_item_sp(
       lambda: tr(SET_SPEED_TITLE),
       description=lambda: tr(SET_SPEED_DESC),
@@ -102,7 +115,7 @@ class VinFastSettings(BrandSettings):
       callback=set_car_set_speed,
       enabled=lambda: not ui_state.engaged,
     )
-    self.items = [self.reengage_toggle, self.follow_toggle, self.curve_toggle, self.set_speed_toggle]
+    self.items = [self.reengage_toggle, self.follow_toggle, self.curve_toggle, self.torque_toggle, self.set_speed_toggle]
 
   def update_settings(self):
     offroad = not ui_state.engaged
@@ -111,5 +124,7 @@ class VinFastSettings(BrandSettings):
     self.follow_toggle.action_item.set_state(vn_follow_enabled())
     self.curve_toggle.action_item.set_enabled(offroad)
     self.curve_toggle.action_item.set_state(curve_guard_enabled())
+    self.torque_toggle.action_item.set_enabled(offroad)
+    self.torque_toggle.action_item.set_state(adaptive_torque_enabled())
     self.set_speed_toggle.action_item.set_enabled(offroad)
     self.set_speed_toggle.action_item.set_state(car_set_speed_enabled())
