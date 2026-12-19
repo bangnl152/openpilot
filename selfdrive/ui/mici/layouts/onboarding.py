@@ -63,7 +63,7 @@ class TrainingGuidePreDMTutorial(NavScroller):
       GreyBigButton(tr("driver monitoring\ncheck"), tr("scroll to continue"),
                     gui_app.texture("icons_mici/setup/green_dm.png", 64, 64)),
       GreyBigButton("", tr("Next, we'll check if comma four can detect the driver properly.")),
-      GreyBigButton("", tr("sunnypilot uses the cabin camera to check if the driver is distracted.")),
+      GreyBigButton("", tr("qmpilot uses the cabin camera to check if the driver is distracted.")),
       GreyBigButton("", tr("If it does not have a clear view of the driver, unplug and remount before continuing.")),
       continue_button,
     ])
@@ -235,7 +235,7 @@ class TrainingGuideRecordFront(NavScroller):
     self._scroller.add_widgets([
       GreyBigButton(tr("driver camera data"), tr("do you want to share video data for training?"),
                     gui_app.texture("icons_mici/setup/green_dm.png", 64, 64)),
-      GreyBigButton("", tr("Sharing your data with comma helps improve openpilot and sunnypilot for everyone.")),
+      GreyBigButton("", tr("Sharing your data with comma helps improve openpilot and qmpilot for everyone.")),
       self._accept_button,
       self._decline_button,
     ])
@@ -249,9 +249,9 @@ class TrainingGuideAttentionNotice(Scroller):
     continue_button.set_click_callback(continue_callback)
 
     self._scroller.add_widgets([
-      GreyBigButton(tr("what is sunnypilot?"), tr("scroll to continue"),
+      GreyBigButton(tr("what is qmpilot?"), tr("scroll to continue"),
                     gui_app.texture("icons_mici/setup/green_info.png", 64, 64)),
-      GreyBigButton("", tr("1. sunnypilot is a driver assistance system.")),
+      GreyBigButton("", tr("1. qmpilot is a driver assistance system.")),
       GreyBigButton("", tr("2. You must pay attention at all times.")),
       GreyBigButton("", tr("3. You must be ready to take over at any time.")),
       GreyBigButton("", tr("4. You are fully responsible for driving the car.")),
@@ -323,7 +323,7 @@ class TermsPage(Scroller):
 
     self._terms_header = GreyBigButton(tr("terms of\nservice"), tr("scroll to continue"),
                                        gui_app.texture("icons_mici/setup/green_info.png", 64, 64))
-    self._must_accept_card = GreyBigButton("", tr("You must accept the Terms of Service to use sunnypilot."))
+    self._must_accept_card = GreyBigButton("", tr("You must accept the Terms of Service to use qmpilot."))
 
     self._scroller.add_widgets([
       self._terms_header,

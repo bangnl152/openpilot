@@ -65,7 +65,7 @@ class SunnylinkPairingDialog(PairingDialog):
     y += close_size + 40
 
     # Title
-    title = tr("Pair your GitHub account") if self._sponsor_pairing else tr("Early Access: Become a sunnypilot Sponsor")
+    title = tr("Pair your GitHub account") if self._sponsor_pairing else tr("Early Access: Become a qmpilot Sponsor")
     title_font = gui_app.font(FontWeight.NORMAL)
     left_width = int(content_rect.width * 0.5 - 15)
 

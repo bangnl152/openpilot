@@ -3320,6 +3320,10 @@ msgstr ""
 msgid "starting..."
 msgstr ""
 
+#: ../pythonpath/openpilot/selfdrive/ui/sunnypilot/mici/layouts/models.py
+msgid "stock model"
+msgstr ""
+
 #: ../pythonpath/openpilot/selfdrive/ui/mici/layouts/settings/device.py
 msgid "subscribed"
 msgstr ""

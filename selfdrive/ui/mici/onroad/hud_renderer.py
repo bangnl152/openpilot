@@ -19,6 +19,8 @@ KM_TO_MILE = 0.621371
 CRUISE_DISABLED_CHAR = '–'
 
 SET_SPEED_PERSISTENCE = 2.5  # seconds
+# the steering wheel's tint while the big model drives: a clear blue, apart from the engaged green
+BIG_MODEL_WHEEL_RGB = (60, 150, 255)
 
 
 @dataclass(frozen=True)
@@ -219,6 +221,12 @@ class HudRenderer(Widget):
                      rect.y + rect.height - 14 - (self._txt_wheel.height + icon.height) / 2)
     rl.draw_texture_ex(icon, pos, 0.0, 1.0, rl.Color(255, 255, 255, int(255 * opacity * alpha)))
 
+  @staticmethod
+  def _big_model_driving() -> bool:
+    """A live modelV2 from the big model (Jetlink): a hand-back to the small one turns the wheel white at once."""
+    sm = ui_state.sm
+    return sm.alive['modelV2'] and sm.recv_frame['modelV2'] > ui_state.started_frame and sm['modelV2'].big
+
   def _draw_steering_wheel(self, rect: rl.Rectangle) -> None:
     wheel_txt = self._txt_wheel_critical if self._show_wheel_critical else self._txt_wheel
 
@@ -252,8 +260,12 @@ class HudRenderer(Widget):
     dest_rect = rl.Rectangle(pos_x, pos_y, wheel_txt.width, wheel_txt.height)
     origin = (wheel_txt.width / 2, wheel_txt.height / 2)
 
-    # color and draw
-    color = rl.Color(255, 255, 255, int(self._wheel_alpha_filter.x))
+    # color and draw: blue while the big model drives (Jetlink), white on the small one
+    alpha = int(self._wheel_alpha_filter.x)
+    if not self._show_wheel_critical and self._big_model_driving():
+      color = rl.Color(*BIG_MODEL_WHEEL_RGB, alpha)
+    else:
+      color = rl.Color(255, 255, 255, alpha)
     rl.draw_texture_pro(wheel_txt, src_rect, dest_rect, origin, rotation, color)
 
     if self._show_wheel_critical:
