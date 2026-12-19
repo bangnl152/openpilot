@@ -49,8 +49,9 @@ TORQUE_DESC = tr_noop(
 )
 STOP_TITLE = tr_noop("VinFast - Straight wheel at stops")
 STOP_DESC = tr_noop(
-  "When the car brakes to a stop (a red light, behind another car) straighten the wheel and hold it straight "
-  "while stopped. Driving slow is left to the model. Turn this off to let the model steer at a stop."
+  "When the car brakes to a stop (a red light, behind another car) straighten the wheel and hold it straight. "
+  "Pulling away, the wheel stays within about 10 deg and turns slowly up to 20 km/h, unless the blinker is on. "
+  "Turn this off to let the model steer at stops."
 )
 
 

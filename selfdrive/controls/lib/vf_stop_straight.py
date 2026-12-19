@@ -11,11 +11,19 @@ driver took the wheel.
 Only when the car is stopping or stopped, never while it is just driving slow
 (a queue crawl, a turn): STOPPING is below APPROACH_KPH and braking (aEgo <
 BRAKE_A), or below STOPPED_KPH / standstill. Then the final desired curvature
-is scaled down to 0 at FACTOR_DOWN per second, so when lateral drops at the
+only moves toward 0, at most STRAIGHT_RATE per second (about 35 deg/s, never
+away from straight), so when lateral drops at the
 stop (it does on VinFast, and the packaged controller then holds the wheel
-where it was: -34.5 deg on 000000d4) the wheel is held straight. The hold
-lets go when the car pulls away (aEgo > PULL_A above STOPPED_KPH) or passes
-APPROACH_KPH, and the model's steering comes back at FACTOR_UP per second.
+where it was: -34.5 deg on 000000d4) the wheel is held straight.
+
+Pulling away after a stop (aEgo > PULL_A above STOPPED_KPH, or past
+APPROACH_KPH) the model's curvature comes back under rules, not at once
+(000000d4 13:37:04 asked -85..-93 deg at 2-3 km/h): |k| is capped at PULL_CAP
+(about 10 deg on VF9) up to PULL_CAP_KPH[0], the cap opens to PULL_CAP_OPEN at
+PULL_CAP_KPH[1], and k moves at most PULL_RATE per second (about 20 deg/s), so
+the wheel never jerks. A blinker (a turn from the stop line) lifts the cap and
+keeps only BLINKER_RATE. The rules end above PULL_END_KPH once the output has
+caught up with the model.
 
 On unless /data/qmpilot/VfStopStraight is 0 (the switch "VinFast - Straight
 wheel at stops"). Not /data/params/d: manager deletes unknown keys there.
@@ -30,8 +38,15 @@ APPROACH_KPH = 6.0        # below this, braking counts as stopping
 STOPPED_KPH = 1.0         # below this (or standstill) the car is stopped
 BRAKE_A = -0.15           # m/s^2: braking
 PULL_A = 0.1              # m/s^2: pulling away
-FACTOR_DOWN = 2.0         # 1/s: to straight
-FACTOR_UP = 0.5           # 1/s: the model's steering back
+STRAIGHT_RATE = 0.008     # 1/m per s: ~35 deg/s back to straight
+
+PULL_CAP = 0.0025         # 1/m: ~10 deg of wheel on VF9 (4275 deg per 1/m on 000000d4)
+PULL_CAP_KPH = (10.0, 20.0)
+PULL_CAP_OPEN = 0.02      # 1/m: the cap at PULL_CAP_KPH[1], ~85 deg
+PULL_RATE = 0.005         # 1/m per s: ~20 deg/s
+BLINKER_RATE = 0.03       # 1/m per s: ~130 deg/s, a turn from the line
+PULL_END_KPH = 20.0
+PULL_END_GAP = 0.0002     # 1/m: output caught up with the model
 
 PARAM = "VfStopStraight"
 STORE_DIRS = (Path("/data/qmpilot"), Path("/persist/qmpilot"))
@@ -71,41 +86,72 @@ def set_stop_straight(on: bool, path=PARAM_PATH) -> None:
       pass
 
 
+def pull_cap(v_kph: float) -> float:
+  lo, hi = PULL_CAP_KPH
+  if v_kph <= lo:
+    return PULL_CAP
+  if v_kph >= hi:
+    return PULL_CAP_OPEN
+  return PULL_CAP + (PULL_CAP_OPEN - PULL_CAP) * (v_kph - lo) / (hi - lo)
+
+
 class StopStraight:
   def __init__(self, param_path=PARAM_PATH):
     self.param_path = param_path
     self.enabled = stop_straight_enabled(param_path)
     self._check = 0
-    self.factor = 1.0
     self.holding = False
+    self.pulling = False      # pulling away after a stop: cap + rate limit
+    self.out = 0.0            # last curvature sent while lateral was on
 
-  def _update_hold(self, v_ego: float, a_ego: float, standstill: bool) -> None:
-    v = float(v_ego) / KPH
-    stopped = standstill or v < STOPPED_KPH
-    if stopped or (v < APPROACH_KPH and a_ego < BRAKE_A):
+  def _update_hold(self, v_kph: float, a_ego: float, standstill: bool) -> None:
+    stopped = standstill or v_kph < STOPPED_KPH
+    if stopped or (v_kph < APPROACH_KPH and a_ego < BRAKE_A):
       self.holding = True
-    elif v >= APPROACH_KPH or a_ego > PULL_A:
+      self.pulling = False
+    elif self.holding and (v_kph >= APPROACH_KPH or a_ego > PULL_A):
       self.holding = False
+      self.pulling = True
 
   def update(self, curvature: float, v_ego: float, a_ego: float, standstill: bool, lat_active: bool,
-             dt: float = DT_CTRL) -> float:
+             blinker: bool = False, dt: float = DT_CTRL) -> float:
     self._check += 1
     if self._check >= PARAM_CHECK_FRAMES:
       self._check = 0
       self.enabled = stop_straight_enabled(self.param_path)
 
     if not self.enabled:
-      self.factor = 1.0
-      self.holding = False
+      self.holding = self.pulling = False
+      self.out = curvature
       return curvature
 
-    self._update_hold(v_ego, a_ego, standstill)
-    target = 0.0 if self.holding else 1.0
-    if target < self.factor:
-      # lat off: straight at once (re-engaging at a stop starts straight)
-      self.factor = target if not lat_active else max(target, self.factor - FACTOR_DOWN * dt)
-    else:
-      self.factor = min(target, self.factor + FACTOR_UP * dt)   # pulling away: the model back over 2 s, lat on or off
+    v_kph = float(v_ego) / KPH
+    self._update_hold(v_kph, a_ego, standstill)
+
     if not lat_active:
-      return curvature        # controlsd passes the car's own curvature then
-    return curvature * self.factor
+      # nothing is steered (controlsd passes the car's own curvature); re-engaging at a stop starts straight
+      if v_kph >= PULL_END_KPH:
+        self.pulling = False  # the driver took it up to speed
+      self.out = 0.0 if (self.holding or self.pulling) else curvature
+      return curvature
+
+    k = curvature
+    if self.holding:
+      # only toward straight, at STRAIGHT_RATE; follow the model when it is already closer to straight
+      step = STRAIGHT_RATE * dt
+      k_toward = self.out - min(step, abs(self.out)) * (1.0 if self.out > 0 else -1.0)
+      same_side = curvature * self.out > 0.0
+      k = curvature if same_side and abs(curvature) < abs(k_toward) else k_toward
+    if self.pulling:
+      if blinker:
+        rate = BLINKER_RATE
+      else:
+        cap = pull_cap(v_kph)
+        k = min(cap, max(-cap, k))
+        rate = PULL_RATE
+      step = rate * dt
+      k = self.out + min(step, max(-step, k - self.out))
+      if v_kph >= PULL_END_KPH and abs(k - curvature) < PULL_END_GAP:
+        self.pulling = False
+    self.out = k
+    return k

@@ -4,6 +4,7 @@ from openpilot.selfdrive.controls.lib import vf_stop_straight as S
 from openpilot.selfdrive.controls.lib.vf_stop_straight import StopStraight
 
 KPH = 1 / 3.6
+DT = S.DT_CTRL
 
 
 @pytest.fixture(autouse=True)
@@ -12,11 +13,15 @@ def store(tmp_path, monkeypatch):
   return tmp_path / S.PARAM
 
 
-def _run(g, n, k, v_kph, a=0.0, standstill=False, lat=True):
-  out = k
+def _run(g, n, k, v_kph, a=0.0, standstill=False, lat=True, blinker=False):
+  outs = []
   for _ in range(n):
-    out = g.update(k, v_kph * KPH, a, standstill, lat)
-  return out
+    outs.append(g.update(k, v_kph * KPH, a, standstill, lat, blinker))
+  return outs
+
+
+def _stop(g, k=0.0):
+  _run(g, 100, k, 0.0, standstill=True)
 
 
 def test_default_on_and_switch(store):
@@ -30,58 +35,91 @@ def test_default_on_and_switch(store):
 def test_off_passes_through():
   S.set_stop_straight(False)
   g = StopStraight()
-  assert _run(g, 100, 0.011, 2.0, a=-0.5) == 0.011
-  assert _run(g, 100, 0.011, 0.0, standstill=True) == 0.011
+  assert _run(g, 100, 0.011, 2.0, a=-0.5)[-1] == 0.011
+  assert _run(g, 100, 0.02, 2.0, a=0.5)[-1] == 0.02
 
 
 @pytest.mark.parametrize("v_kph,a", [(2.0, 0.0), (3.0, 0.3), (5.0, -0.1), (10.0, -1.0), (30.0, -2.0)])
-def test_driving_slow_or_braking_above_6_is_untouched(v_kph, a):
+def test_never_stopped_driving_is_untouched(v_kph, a):
   g = StopStraight()
-  assert _run(g, 300, 0.011, v_kph, a=a) == 0.011
+  assert _run(g, 300, 0.011, v_kph, a=a)[-1] == 0.011
 
 
-def test_braking_to_a_stop_straightens_at_2_per_s():
+def test_braking_to_a_stop_straightens_at_the_rate_and_never_turns_further():
   g = StopStraight()
-  _run(g, 50, 0.011, 20.0)
-  out = _run(g, 10, 0.011, 4.0, a=-0.5)
-  assert out == pytest.approx(0.011 * (1 - 10 * S.FACTOR_DOWN * S.DT_CTRL))
-  assert _run(g, 50, 0.011, 3.0, a=-0.4) == 0.0
+  _run(g, 50, 0.004, 20.0)
+  outs = _run(g, 100, 0.012, 4.0, a=-0.5)            # the model swings further while we brake
+  assert all(abs(o) <= 0.004 + 1e-12 for o in outs)
+  assert outs[9] == pytest.approx(0.004 - 10 * S.STRAIGHT_RATE * DT)
+  assert outs[-1] == 0.0
+  assert _run(g, 1, -0.012, 3.0, a=-0.4)[-1] == 0.0  # the model flips side: still straight
 
 
-@pytest.mark.parametrize("v_kph,standstill", [(0.5, False), (0.0, True)])
-def test_stopped_is_straight(v_kph, standstill):
+def test_follows_the_model_when_it_is_already_closer_to_straight():
   g = StopStraight()
-  assert _run(g, 100, -0.025, v_kph, standstill=standstill) == 0.0
+  _run(g, 50, 0.004, 20.0)
+  assert _run(g, 1, 0.001, 4.0, a=-0.5)[-1] == 0.001
 
 
-def test_hold_survives_a_coast_and_lets_go_when_pulling_away():
+@pytest.mark.parametrize("standstill,v_kph", [(True, 0.0), (False, 0.5)])
+def test_stopped_is_straight(standstill, v_kph):
   g = StopStraight()
-  _run(g, 100, 0.01, 0.0, standstill=True)
-  assert _run(g, 100, 0.01, 2.0, a=0.0) == 0.0        # still rolling to the stop, not accelerating: keep straight
-  out = _run(g, 100, 0.01, 2.0, a=0.5)                # pulling away: the model back at 0.5/s
-  assert out == pytest.approx(0.01 * 100 * S.FACTOR_UP * S.DT_CTRL)
-  assert _run(g, 200, 0.01, 3.0, a=0.2) == pytest.approx(0.01)
+  assert _run(g, 300, -0.025, v_kph, standstill=standstill)[-1] == 0.0
 
 
-def test_passing_6_kph_lets_go():
+def test_pull_away_is_capped_and_rate_limited():
   g = StopStraight()
-  _run(g, 100, 0.01, 0.0, standstill=True)
-  _run(g, 1, 0.01, 7.0, a=0.0)
-  assert not g.holding
+  _stop(g)
+  outs = _run(g, 300, -0.025, 3.0, a=0.6)            # the model asks ~100 deg
+  steps = [abs(b - a) for a, b in zip([0.0] + outs[:-1], outs, strict=True)]
+  assert max(steps) <= S.PULL_RATE * DT + 1e-12
+  assert outs[-1] == pytest.approx(-S.PULL_CAP)
+  assert g.pulling
 
 
-def test_lat_off_at_the_stop_passes_the_car_curvature_and_reengages_straight():
+def test_cap_opens_with_speed_and_ends_at_20():
+  assert S.pull_cap(5.0) == S.PULL_CAP
+  assert S.pull_cap(15.0) == pytest.approx((S.PULL_CAP + S.PULL_CAP_OPEN) / 2)
+  g = StopStraight()
+  _stop(g)
+  _run(g, 100, 0.002, 12.0, a=0.5)
+  _run(g, 100, 0.002, 25.0, a=0.5)
+  assert not g.pulling
+  assert _run(g, 1, 0.03, 25.0)[-1] == 0.03          # free again
+
+
+def test_blinker_lifts_the_cap_but_keeps_a_rate():
+  g = StopStraight()
+  _stop(g)
+  outs = _run(g, 200, 0.03, 3.0, a=0.5, blinker=True)
+  assert outs[9] == pytest.approx(10 * S.BLINKER_RATE * DT)
+  assert outs[-1] == pytest.approx(0.03)
+
+
+def test_crawl_after_a_stop_is_capped_and_braking_again_goes_straight():
+  g = StopStraight()
+  _stop(g)
+  _run(g, 300, -0.02, 2.5, a=0.2)
+  outs = _run(g, 200, -0.02, 2.0, a=-0.4)
+  assert all(abs(o) <= S.PULL_CAP + 1e-12 for o in outs) and outs[-1] == 0.0
+
+
+def test_lat_off_passes_the_car_curvature_and_reengages_straight():
   g = StopStraight()
   _run(g, 50, 0.01, 20.0)
+  _run(g, 100, 0.01, 3.0, a=-0.5)
   assert g.update(0.004, 0.0, 0.0, True, False) == 0.004
   assert g.update(0.011, 0.0, 0.0, True, True) == 0.0
 
 
-def test_pull_away_with_lat_off_still_ramps():
+def test_lat_off_pull_up_to_speed_ends_the_rules():
   g = StopStraight()
-  _run(g, 100, 0.01, 0.0, standstill=True, lat=False)
-  _run(g, 50, 0.01, 1.5, a=0.8, lat=False)            # 0.5 s rolling, lat off
-  assert g.update(0.01, 2.0 * KPH, 0.8, False, True) == pytest.approx(0.01 * 51 * S.FACTOR_UP * S.DT_CTRL)
+  _stop(g)
+  _run(g, 50, 0.01, 3.0, a=0.8, lat=False)
+  assert g.pulling
+  _run(g, 1, 0.01, 30.0, a=0.5, lat=False)
+  assert not g.pulling
+  assert _run(g, 1, 0.01, 30.0)[-1] == 0.01
 
 
 def test_switch_reread():
