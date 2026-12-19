@@ -86,6 +86,8 @@ VF_STOP_LEAD_GAP_M = {
 # when +0.35 is asked). Request only what it tracks; the clip rate limit ramps the cap in.
 VF_HIGHWAY_ACCEL_BP = [65. * CV.KPH_TO_MS, 72. * CV.KPH_TO_MS]
 VF_HIGHWAY_ACCEL_V = [1.0, 0.4]
+VF89_HIGHWAY_ACCEL_V = [1.0, 0.55]
+VF89_HIGHWAY_FINGERPRINTS = {"VINFAST_VF8", "VINFAST_VF8_ECO", "VINFAST_VF8_PLUS", "VINFAST_VF9"}
 # Cruise-only brake. A lead, a stop, or FCW still uses the full decel limit.
 # -1.2 matches CRUISE_MIN_ACCEL at 65 km/h. Above 72 km/h a set-speed correction
 # stays at a light brake. Below 65 km/h the floor eases to the full limit at 30 km/h
@@ -119,10 +121,11 @@ def vf_stop_lead_adjust_m(personality, fingerprint=None) -> float:
   return vf_stop_lead_gap_m(personality, fingerprint) - STOP_DISTANCE
 
 
-def get_max_accel(v_ego, vinfast=False):
+def get_max_accel(v_ego, vinfast=False, fingerprint=None):
   a_max = np.interp(v_ego, A_CRUISE_MAX_BP, A_CRUISE_MAX_VALS)
   if vinfast and v_ego > VF_HIGHWAY_ACCEL_BP[0]:
-    a_max = min(a_max, np.interp(v_ego, VF_HIGHWAY_ACCEL_BP, VF_HIGHWAY_ACCEL_V))
+    vals = VF89_HIGHWAY_ACCEL_V if fingerprint in VF89_HIGHWAY_FINGERPRINTS else VF_HIGHWAY_ACCEL_V
+    a_max = min(a_max, np.interp(v_ego, VF_HIGHWAY_ACCEL_BP, vals))
   return a_max
 
 
@@ -233,6 +236,9 @@ HIGHWAY_EXPERIMENTAL_V = 60. * CV.KPH_TO_MS
 # chatters between about -0.09 and +0.08, and snapping to the cruise cap on
 # each zero crossing is the jerk.
 HIGHWAY_MODEL_BRAKE = -0.15
+HIGHWAY_MODEL_BRAKE_RELEASE = -0.08
+HIGHWAY_HARD_MODEL_BRAKE = -0.35
+VN_RECEDING_VREL = 1.0     # [m/s] faster lead pulling away does not force timid e2e clamp
 # Rise toward the cruise plan, and ease off it, without a step.
 HIGHWAY_CLIMB_SLEW = 0.5   # m/s^2 per second
 HIGHWAY_RELEASE_SLEW = 1.0
@@ -347,6 +353,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.prev_accel_clip = [ACCEL_MIN, ACCEL_MAX]
     self.output_a_target = 0.0
     self.highway_accel = 0.0
+    self.highway_model_braking = False
     self.output_should_stop = False
     self.vf_redlight_count = 0
     self.vf_redlight_hold = 0
@@ -426,7 +433,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     # No change cost when user is controlling the speed, or when standstill
     prev_accel_constraint = not (reset_state or sm['carState'].standstill)
 
-    accel_clip = [ACCEL_MIN, get_max_accel(v_ego, self.CP.brand == "vinfast")]
+    accel_clip = [ACCEL_MIN, get_max_accel(v_ego, self.CP.brand == "vinfast", self.CP.carFingerprint)]
     steer_angle_without_offset = sm['carState'].steeringAngleDeg - sm['liveParameters'].angleOffsetDeg
     accel_clip = limit_accel_in_turns(v_ego, steer_angle_without_offset, accel_clip, self.CP)
 
@@ -434,8 +441,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       self.v_desired_filter.x = v_ego
       # Clip aEgo to cruise limits to prevent large accelerations when becoming active
       self.a_desired = np.clip(sm['carState'].aEgo, accel_clip[0], accel_clip[1])
+      self.highway_accel = float(self.a_desired)
+      self.highway_model_braking = False
       if self.vf_brake is not None:
-        self.highway_accel = float(self.a_desired)
         self.vf_brake.reset(self.a_desired)
       if self.vf_cut_in is not None:
         self.vf_cut_in.reset()
@@ -447,8 +455,17 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
     _, _, _, _, throttle_prob = self.parse_model(sm['modelV2'])
-    # Don't clip at low speeds since throttle_prob doesn't account for creep
-    self.allow_throttle = throttle_prob > ALLOW_THROTTLE_THRESHOLD or v_ego <= MIN_ALLOW_THROTTLE_SPEED
+    # Don't clip at low speeds since throttle_prob doesn't account for creep;
+    # on an open highway climb, do not let timid gasPressProbs crush the cruise climb.
+    _lead1 = sm['radarState'].leadOne
+    _open_hw_climb = (
+      self.is_e2e(sm)
+      and v_ego >= HIGHWAY_EXPERIMENTAL_V
+      and not bool(sm['modelV2'].action.shouldStop)
+      and float(sm['modelV2'].action.desiredAcceleration) >= HIGHWAY_MODEL_BRAKE
+      and not (_lead1.status and float(_lead1.dRel) < max(float(self.vn_follow_m or 0.0), 80.0))
+    )
+    self.allow_throttle = throttle_prob > ALLOW_THROTTLE_THRESHOLD or v_ego <= MIN_ALLOW_THROTTLE_SPEED or _open_hw_climb
 
     if not self.allow_throttle:
       clipped_accel_coast = max(accel_coast, accel_clip[0])
@@ -483,8 +500,13 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
 
     self.mpc.set_weights(prev_accel_constraint, personality=sm['selfdriveState'].personality)
     self.mpc.set_cur_state(self.v_desired_filter.x, self.a_desired)
+    mpc_a_max = None
+    if self.CP.brand == "vinfast":
+      eff_clip_hi = float(np.clip(accel_clip[1], self.prev_accel_clip[1] - 0.05, self.prev_accel_clip[1] + 0.05))
+      if eff_clip_hi > 0.1:
+        mpc_a_max = eff_clip_hi
     self.mpc.update(sm['radarState'], v_cruise, personality=sm['selfdriveState'].personality,
-                    t_follow=t_follow, t_danger=t_danger)
+                    t_follow=t_follow, t_danger=t_danger, a_max=mpc_a_max)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)
@@ -516,9 +538,13 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       # Inside the legal gap, and whenever the model is braking, keep the lower
       # accel. On an open highway the cruise plan is what reaches the set speed.
       self.output_should_stop = (output_should_stop_e2e and not departing) or output_should_stop_mpc
-      lead_limiting = self.mpc.source in (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1)
-      if self.vn_follow_m is not None and lead.status and float(lead.dRel) < self.vn_follow_m:
-        lead_limiting = True
+      mpc_lead = self.mpc.source in (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1)
+      # qmpilot 2026.12.19-05: a lead inside the legal gap that is pulling away (vRel > +1 m/s)
+      # no longer forces the timid e2e clamp.
+      vn_lead = (self.vn_follow_m is not None and lead.status
+                 and float(lead.dRel) < self.vn_follow_m
+                 and float(lead.vRel) <= VN_RECEDING_VREL)
+      lead_limiting = mpc_lead or vn_lead
       # VinFast: straight road, no lead in reach, under the set speed: the cruise plan climbs.
       vf_red = is_vf_red_light_slowdown(sm, self.CP)
       vf_open = self.vf_steady is not None and open_road(v_ego, v_cruise, lead, steer_angle_without_offset, vf_red)
@@ -527,9 +553,22 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
         v_ego=v_ego, lead=lead, d_des=(t_follow if t_follow is not None else t_personality) * v_ego + STOP_DISTANCE,
         steer_deg=steer_angle_without_offset, red_light=vf_red, should_stop=self.output_should_stop,
         model_accel=float(output_a_target_e2e), vn_follow_m=self.vn_follow_m)
+      # qmpilot 2026.12.19-05: on the highway a mild model dip (-0.15) latches "model braking" until the
+      # model is back above -0.08, so the climb does not snap on and off around -0.15.
+      e2e_a = float(output_a_target_e2e)
+      if v_ego < HIGHWAY_EXPERIMENTAL_V or self.output_should_stop or lead_limiting:
+        self.highway_model_braking = e2e_a < HIGHWAY_MODEL_BRAKE
+      elif self.highway_model_braking:
+        if e2e_a >= HIGHWAY_MODEL_BRAKE_RELEASE:
+          self.highway_model_braking = False
+      elif e2e_a < HIGHWAY_MODEL_BRAKE:
+        self.highway_model_braking = True
+      effective_e2e_for_blend = min(e2e_a, HIGHWAY_MODEL_BRAKE - 0.01) if self.highway_model_braking else e2e_a
       target = blend_experimental_accel(
-        output_a_target_e2e, output_a_target_mpc, v_ego=v_ego,
+        effective_e2e_for_blend, output_a_target_mpc, v_ego=v_ego,
         should_stop=self.output_should_stop, lead_limiting=lead_limiting and not vf_gap, open_road=vf_open or vf_gap)
+      if self.highway_model_braking and target == min(effective_e2e_for_blend, output_a_target_mpc):
+        target = float(min(e2e_a, output_a_target_mpc))
       if self.vf_departure is not None and self.vf_departure.weight > 0.0:
         w = self.vf_departure.weight
         target = w * float(output_a_target_mpc) + (1.0 - w) * target
@@ -550,13 +589,19 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
           target = self.vf_roll.accel(v_ego, float(self.output_a_target))
       # A timid model still climbs. A lead, a stop, city speed, or a real brake snaps.
       climbing = ((v_ego >= HIGHWAY_EXPERIMENTAL_V or vf_open or vf_gap) and not self.output_should_stop
-                  and (not lead_limiting or vf_gap) and float(output_a_target_e2e) >= HIGHWAY_MODEL_BRAKE)
+                  and (not lead_limiting or vf_gap) and not self.highway_model_braking)
       if climbing and v_ego < HIGHWAY_EXPERIMENTAL_V:
         # Gentle, but never less than the model itself asks for.
         cap = GAP_ACCEL_MAX if vf_gap else OPEN_ROAD_ACCEL_MAX
         target = min(target, max(cap, float(output_a_target_e2e)))
-      # Behind a lead, a brake from the MPC goes out at once; only the climb is slewed.
-      snap = not climbing or (vf_gap and target < self.highway_accel)
+      if v_ego < HIGHWAY_EXPERIMENTAL_V:
+        # Behind a lead, a brake from the MPC goes out at once; only the climb is slewed.
+        snap = not climbing or (vf_gap and target < self.highway_accel)
+      else:
+        # qmpilot 2026.12.19-05: on the highway only a stop, an MPC lead (not while closing the gap)
+        # or a hard model brake (< -0.35) snaps; mild dips and soft vn_follow edges are eased.
+        snap = (self.output_should_stop or (mpc_lead and not vf_gap) or e2e_a < HIGHWAY_HARD_MODEL_BRAKE
+                or (vf_gap and target < self.highway_accel))
       output_a_target = slew_highway_accel(self.highway_accel, target, self.dt, snap=snap)
       self.highway_accel = output_a_target
       if not climbing and output_a_target < output_a_target_mpc:
@@ -645,9 +690,10 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     for idx in range(2):
       accel_clip[idx] = np.clip(accel_clip[idx], self.prev_accel_clip[idx] - 0.05, self.prev_accel_clip[idx] + 0.05)
     self.output_a_target = np.clip(output_a_target, accel_clip[0], accel_clip[1])
-    if self.vf_brake is not None and math.isfinite(self.output_a_target):
-      self.vf_brake.commit(self.output_a_target)
+    if math.isfinite(self.output_a_target):
       self.highway_accel = float(self.output_a_target)
+      if self.vf_brake is not None:
+        self.vf_brake.commit(self.output_a_target)
     self.prev_accel_clip = accel_clip
 
   def publish(self, sm, pm):
