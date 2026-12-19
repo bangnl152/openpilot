@@ -1,3 +1,8 @@
+qmpilot 2026.12.19-05 (2026-12-19)
+========================
+* Radar VF8/VF9: hết đóng băng tốc độ lead khi Doppler nhảy, và chặn spike aLeadK khi vision cùng bám lead.
+* Trên cao tốc, VF8/VF9 leo tới tốc độ cài đặt mượt hơn; VF6/VF7 vẫn giữ trần 0.40 m/s².
+
 qmpilot 2026.12.19-04 (2026-12-19)
 ========================
 * Model nhỏ trên comma 4 lấy catalog v27, chestnut lấy catalog v28.
