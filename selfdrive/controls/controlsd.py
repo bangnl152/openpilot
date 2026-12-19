@@ -285,7 +285,7 @@ class Controls(ControlsExt, ModelStateBase):
     if self.stop_straight is not None:
       new_desired_curvature = self.stop_straight.update(
         new_desired_curvature, CS.vEgo, CS.aEgo, CS.standstill, CC.latActive,
-        blinker=bool(CS.leftBlinker or CS.rightBlinker),
+        blinker=bool(CS.leftBlinker or CS.rightBlinker), steering_pressed=bool(CS.steeringPressed),
       )
 
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)

@@ -13,10 +13,10 @@ def store(tmp_path, monkeypatch):
   return tmp_path / S.PARAM
 
 
-def _run(g, n, k, v_kph, a=0.0, standstill=False, lat=True, blinker=False):
+def _run(g, n, k, v_kph, a=0.0, standstill=False, lat=True, blinker=False, pressed=False):
   outs = []
   for _ in range(n):
-    outs.append(g.update(k, v_kph * KPH, a, standstill, lat, blinker))
+    outs.append(g.update(k, v_kph * KPH, a, standstill, lat, blinker, pressed))
   return outs
 
 
@@ -104,12 +104,36 @@ def test_crawl_after_a_stop_is_capped_and_braking_again_goes_straight():
   assert all(abs(o) <= S.PULL_CAP + 1e-12 for o in outs) and outs[-1] == 0.0
 
 
-def test_lat_off_passes_the_car_curvature_and_reengages_straight():
+def test_lat_off_passes_the_car_curvature_and_reengages_from_the_wheel():
   g = StopStraight()
   _run(g, 50, 0.01, 20.0)
   _run(g, 100, 0.01, 3.0, a=-0.5)
-  assert g.update(0.004, 0.0, 0.0, True, False) == 0.004
-  assert g.update(0.011, 0.0, 0.0, True, True) == 0.0
+  assert g.update(0.004, 0.0, 0.0, True, False) == 0.004      # lat off at the stop: the car's own curvature
+  out = g.update(0.011, 0.0, 0.0, True, True)                  # back on: from the wheel, toward straight
+  assert out == pytest.approx(0.004 - S.STRAIGHT_RATE * DT)
+
+
+def test_driver_lets_go_mid_turn_no_yank():
+  g = StopStraight()
+  _stop(g)
+  _run(g, 50, -0.01, 3.0, a=0.5)                               # pulling away, capped
+  _run(g, 100, 0.05, 8.0, a=0.3, lat=False, pressed=True)      # the driver takes it, turns hard
+  outs = _run(g, 20, 0.05, 9.0, a=0.3)                         # lets go, the model wants the turn too
+  assert outs == [0.05] * 20                                   # no cap after the driver steered: the turn stays
+  outs = _run(g, 20, 0.0, 9.0, a=0.3)                          # the turn ends: unwinds at BLINKER_RATE, not at once
+  assert outs[0] == pytest.approx(0.05 - S.BLINKER_RATE * DT)
+
+
+def test_driver_turn_is_forgotten_at_the_next_stop():
+  g = StopStraight()
+  _stop(g)
+  _run(g, 50, 0.0, 3.0, a=0.5)
+  _run(g, 10, 0.05, 8.0, a=0.3, lat=False, pressed=True)
+  assert g.driver_turned
+  _run(g, 1000, 0.0, 0.0, standstill=True)                     # wheel left at 0.05: straight at STRAIGHT_RATE
+  assert g.out == 0.0 and not g.driver_turned
+  _run(g, 300, -0.025, 3.0, a=0.6)
+  assert g.out == pytest.approx(-S.PULL_CAP)
 
 
 def test_lat_off_pull_up_to_speed_ends_the_rules():
@@ -128,3 +152,13 @@ def test_switch_reread():
   _run(g, S.PARAM_CHECK_FRAMES, 0.01, 0.0, standstill=True)
   assert not g.enabled
   assert g.update(0.01, 0.0, 0.0, True, True) == 0.01
+
+
+def test_lat_dropping_by_itself_is_not_the_driver():
+  g = StopStraight()
+  _stop(g)
+  _run(g, 30, -0.02, 1.5, a=0.5, lat=False)                    # lat off as the car leaves the stop, hands off
+  assert not g.driver_turned
+  outs = _run(g, 600, -0.025, 3.0, a=0.6)                      # from the wheel (-0.02) down to the cap, slowly
+  assert outs[-1] == pytest.approx(-S.PULL_CAP)
+  assert all(abs(b - a) <= S.PULL_RATE * DT + 1e-12 for a, b in zip(outs[:-1], outs[1:], strict=True))

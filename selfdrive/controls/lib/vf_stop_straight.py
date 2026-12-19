@@ -21,8 +21,11 @@ APPROACH_KPH) the model's curvature comes back under rules, not at once
 (000000d4 13:37:04 asked -85..-93 deg at 2-3 km/h): |k| is capped at PULL_CAP
 (about 10 deg on VF9) up to PULL_CAP_KPH[0], the cap opens to PULL_CAP_OPEN at
 PULL_CAP_KPH[1], and k moves at most PULL_RATE per second (about 20 deg/s), so
-the wheel never jerks. A blinker (a turn from the stop line) lifts the cap and
-keeps only BLINKER_RATE. The rules end above PULL_END_KPH once the output has
+the wheel never jerks. A blinker (a turn from the stop line), or the driver
+having taken the wheel while pulling away (they steer the turn themselves;
+steeringPressed, not just lateral dropping: it drops by itself around a stop
+too), lifts the cap and keeps only BLINKER_RATE,
+starting from where the wheel is. The rules end above PULL_END_KPH once the output has
 caught up with the model.
 
 On unless /data/qmpilot/VfStopStraight is 0 (the switch "VinFast - Straight
@@ -102,6 +105,7 @@ class StopStraight:
     self._check = 0
     self.holding = False
     self.pulling = False      # pulling away after a stop: cap + rate limit
+    self.driver_turned = False  # the driver took the wheel while pulling away: no cap
     self.out = 0.0            # last curvature sent while lateral was on
 
   def _update_hold(self, v_kph: float, a_ego: float, standstill: bool) -> None:
@@ -109,30 +113,35 @@ class StopStraight:
     if stopped or (v_kph < APPROACH_KPH and a_ego < BRAKE_A):
       self.holding = True
       self.pulling = False
+      self.driver_turned = False
     elif self.holding and (v_kph >= APPROACH_KPH or a_ego > PULL_A):
       self.holding = False
       self.pulling = True
 
   def update(self, curvature: float, v_ego: float, a_ego: float, standstill: bool, lat_active: bool,
-             blinker: bool = False, dt: float = DT_CTRL) -> float:
+             blinker: bool = False, steering_pressed: bool = False, dt: float = DT_CTRL) -> float:
     self._check += 1
     if self._check >= PARAM_CHECK_FRAMES:
       self._check = 0
       self.enabled = stop_straight_enabled(self.param_path)
 
     if not self.enabled:
-      self.holding = self.pulling = False
+      self.holding = self.pulling = self.driver_turned = False
       self.out = curvature
       return curvature
 
     v_kph = float(v_ego) / KPH
     self._update_hold(v_kph, a_ego, standstill)
+    if self.pulling and steering_pressed:
+      self.driver_turned = True   # the driver steers this pull-away themselves (lateral also drops on VinFast)
 
     if not lat_active:
-      # nothing is steered (controlsd passes the car's own curvature); re-engaging at a stop starts straight
+      # nothing is steered (controlsd passes the car's own curvature)
       if v_kph >= PULL_END_KPH:
         self.pulling = False  # the driver took it up to speed
-      self.out = 0.0 if (self.holding or self.pulling) else curvature
+      # start from where the wheel is: the driver may have turned it (taking the wheel drops lateral),
+      # and snapping back to straight when they let go mid-turn would yank it
+      self.out = curvature
       return curvature
 
     k = curvature
@@ -143,7 +152,7 @@ class StopStraight:
       same_side = curvature * self.out > 0.0
       k = curvature if same_side and abs(curvature) < abs(k_toward) else k_toward
     if self.pulling:
-      if blinker:
+      if blinker or self.driver_turned:
         rate = BLINKER_RATE
       else:
         cap = pull_cap(v_kph)
