@@ -43,7 +43,7 @@ GADGET_TX_ALIGN = 16 * 1024
 
 # The comma's gadget as a USB host finds it: these IDs (pid.codes' test
 # allocation; get a real PID before distributing this), which
-# scripts/comma/jetlink-root.sh presents, then the link's interface by its class
+# jetlink/comma/jetlink-root.sh presents, then the link's interface by its class
 # triple (transport/ffs.py), because the comma set to iOS presents a composite
 # gadget and a reordered config could move the number. Endpoint addresses are
 # read from the descriptors, never assumed: FunctionFS renumbers them at bind.
@@ -82,6 +82,12 @@ class Msg(IntEnum):
                        # The client stops using the link: it handed the model back or is exiting.
                        # The connection may stay for a later HELLO_REQ. An older server answers
                        # ERROR unknown_message, which the client discards (JetlinkClient.leave)
+  FRAME_PART = 20      # pieces of the next frame, sent while the camera still reads it out:
+                       # frame_id, total, count, flags (u32 each), (offset, length) per piece,
+                       # then the pieces' bytes. No reply. The INFER_REQ that follows carries
+                       # Flag.FRAME_PRELOADED and no image
+  FRAME_SUM = 21       # debug: sums over the frame as the server staged it
+  FRAME_SUM_RESP = 22  # s1, s2, bytes staged (u64 each)
 
 
 # Why a client stops using the link, LEAVE's json 'reason' (JetlinkClient.leave);
@@ -101,6 +107,9 @@ class Flag(IntEnum):
   WANT_HIDDEN = 1 << 2    # on INFER_REQ: keep hidden_state in the response, for
                           # a caller logging the whole output vector. 64 KB more
                           # on the big models; nothing else needs it.
+  FRAME_PRELOADED = 1 << 3  # on INFER_REQ: the frame came as FRAME_PARTs; no image in the payload
+  COMPRESSED = 1 << 4     # on INFER_REQ: the image is codec.CODEC-encoded, which the
+                          # server offered in HELLO_RESP's frame_codecs; see codec
   PADDED = 1 << 7         # one pad byte follows the payload; see PACKET_MULTIPLE
 
 
@@ -120,7 +129,7 @@ _infer_resp = struct.Struct(INFER_RESP_FMT)
 # of at most DATAGRAM_PAYLOAD, each behind a DATAGRAM_HEADER. The comma's kernel
 # cuts a datagram into IP fragments after netfilter and routing, so the stack's
 # per-packet work runs once a datagram, about 7 times a frame, where TCP runs it
-# for each of ~272 segments: 7.35 to 4.3 ms a frame on the bench (2026-10-07).
+# for each of ~272 segments: measured 7.35 vs 4.3 ms a frame.
 # The server offers it in HELLO_RESP (frame_port, frame_token) on the cable only.
 # A datagram with another token is from an earlier session and is dropped.
 DATAGRAM_MAGIC = 0x4D52464A  # b'JFRM'
@@ -180,6 +189,34 @@ def unpack_header(buf) -> tuple[int, int, int, int, int, int, int]:
   return magic, version, msg_type, seq, flags, length, reserved
 
 
+_frame_part = struct.Struct('<IIII')
+_frame_piece = struct.Struct('<II')
+_frame_sum = struct.Struct('<QQQ')
+FRAME_PART_SIZE = _frame_part.size
+FRAME_PIECE_SIZE = _frame_piece.size
+# the most pieces one FRAME_PART carries: a server takes no part with more
+FRAME_PART_MAX_PIECES = 64
+
+
+# FRAME_PART's fourth word. RESTART: what came for this frame id before does
+# not count, the frame starts over with this part (a frame partly streamed and
+# then sent whole).
+FRAME_PART_RESTART = 1
+
+
+def pack_frame_part(frame_id: int, total: int, pieces, restart: bool = False) -> bytes:
+  """FRAME_PART's head for `pieces`, (offset, length) each, of a frame of
+  `total` bytes in all its parts."""
+  if len(pieces) > FRAME_PART_MAX_PIECES:
+    raise ProtocolError(f"a FRAME_PART carries at most {FRAME_PART_MAX_PIECES} pieces, not {len(pieces)}")
+  return (_frame_part.pack(frame_id, total, len(pieces), FRAME_PART_RESTART if restart else 0)
+          + b''.join(_frame_piece.pack(o, n) for o, n in pieces))
+
+
+def unpack_frame_sum(buf) -> tuple[int, int, int]:
+  return _frame_sum.unpack_from(buf)
+
+
 def pack_infer_req(frame_id: int, flags: int = 0) -> bytes:
   return _infer_req.pack(frame_id, flags)
 
@@ -202,3 +239,9 @@ class Status(IntEnum):
   BAD_SHAPE = 2
   INFER_FAILED = 3
   NOT_FINITE = 4      # model produced NaN/Inf; caller must fall back
+
+
+class NotFinite(ValueError):
+  """A frame's output with a NaN or an inf in it, by the server's word
+  (Status.NOT_FINITE) or the comma's own check: the host answered, with
+  nothing to drive on, and the link is as good as it was. Not a LinkError."""

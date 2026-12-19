@@ -1,4 +1,4 @@
-qmpilot 2026.12.19-01 (2026-12-19)
+qmpilot 2026.12.19-02 (2026-12-19)
 ========================
 * Model nhỏ trên comma 4 lấy catalog v27, chestnut lấy catalog v28.
 * modeld chạy model fused theo kích thước camera và giữ input packed trên QCOM.

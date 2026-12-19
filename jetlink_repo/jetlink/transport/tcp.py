@@ -30,6 +30,8 @@ DEFAULT_PORT = 5599
 # The comma's end of the USB network link a phone dials (jetlink-root.sh gadget --ios).
 # A connection whose local address is this one is a cable, not a LAN.
 CABLE_ADDRESS = '192.168.60.1'
+# frames that may be unanswered over Wi-Fi or a LAN (TcpTransport.max_in_flight)
+MAX_IN_FLIGHT = 2
 
 
 class TcpTransport(StreamTransport):
@@ -37,6 +39,7 @@ class TcpTransport(StreamTransport):
     super().__init__()
     self.sock = sock
     self._timeout: float | None = -1.0  # force the first settimeout
+    self._cable: bool | None = None     # on_the_cable(), once asked
     _tune(sock)
     # (socket connected to the server's frame port, its token); see use_datagrams
     self._udp: tuple[socket.socket, int] | None = None
@@ -91,16 +94,46 @@ class TcpTransport(StreamTransport):
   def datagrams(self) -> bool:
     return self._udp is not None
 
-  def send_datagrams(self, msg_type: int, seq: int, parts=(), flags: int = 0) -> None:
+  @property
+  def max_in_flight(self) -> int:
+    """Frames the caller may have unanswered before one it can do without
+    is not sent (JetlinkClient.infer_begin): 2 over Wi-Fi or a LAN. try_send
+    cannot see a busy socket there, and a 4 MB send buffer took ten frames
+    during a Wi-Fi stall of a few hundred ms, which the phone then ran in
+    turn, every one late: twelve held frames in a row for one stall. 0 on
+    the cable and with datagrams, whose own rules hold."""
+    if self.datagrams:
+      return 0
+    if self._cable is None:   # asked every frame; a socket's ends do not move
+      self._cable = self.on_the_cable()
+    return 0 if self._cable else MAX_IN_FLIGHT
+
+  def send_datagrams(self, msg_type: int, seq: int, parts=(), flags: int = 0, wait: bool = True) -> bool:
     """The message as `datagrams`, one sendmsg each, once use_datagrams took
     an offer. A send the kernel refuses (the phone's server gone) fails the
-    link, as a refused send on the stream does."""
+    link, as a refused send on the stream does. Without `wait`, a datagram
+    the kernel has no room for ends it, and False: what did go is a message
+    short of a piece, which the phone's server drops when the next starts."""
     udp, token = self._udp
     try:
       for piece in datagrams(self._frame(msg_type, seq, parts, flags), token, seq):
-        udp.sendmsg(piece)
+        udp.sendmsg(piece, [], 0 if wait else socket.MSG_DONTWAIT)
+    except BlockingIOError:
+      return False
     except OSError as e:
       raise LinkError(f"frame datagrams failed: {e}") from e
+    return True
+
+  @property
+  def frames_ahead(self) -> bool:
+    """Over the cable's datagrams and nowhere else on a socket: a datagram is
+    queued or refused, never waited for, and every frame the caller can do
+    without is on that one channel, so an image ahead, its request and the
+    frames around them reach the phone in the order they were sent."""
+    return self.datagrams
+
+  def send_ahead(self, msg_type: int, seq: int, parts=()) -> bool:
+    return self.datagrams and self.send_datagrams(msg_type, seq, parts, wait=False)
 
   @classmethod
   def connect(cls, host: str, port: int = DEFAULT_PORT, timeout: float = 5.0) -> TcpTransport:
@@ -118,7 +151,7 @@ class TcpTransport(StreamTransport):
   def listen_once(cls, host: str = '0.0.0.0', port: int = DEFAULT_PORT,
                   timeout: float | None = None) -> tuple[TcpTransport, tuple]:
     """Take exactly one incoming connection and stop listening: a phone that
-    dials us, for the bench and parity scripts run from a Mac."""
+    dials us, for the benchmark and parity scripts run from a Mac."""
     srv = cls.listen(host, port)
     try:
       srv.settimeout(timeout)

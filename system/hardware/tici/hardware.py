@@ -324,6 +324,9 @@ class Tici(HardwareBase):
     for n in camera_irqs:
       affine_irq(6, n)
 
+    # chestnut eGPU aux USB3 off busy little CPU 0 onto core 6
+    affine_irq(6, "xhci-hcd:usb3")
+
   def get_gpu_usage_percent(self):
     try:
       with open('/sys/class/kgsl/kgsl-3d0/gpubusy') as f:

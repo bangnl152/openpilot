@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import secrets
+import threading
 import sys
 import time
 from collections import deque
@@ -29,6 +30,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from jetlink import codec
 from jetlink import protocol as P
 from jetlink.spec import CHUNK, DEFAULT_FRAME_SKIP, ModelSpec
 from jetlink.transport.base import LinkError, LinkTimeout, Message, Transport
@@ -56,6 +58,10 @@ StopFn = Callable[[], bool]
 # set, from what infer_end returns. The server keeps the hidden state, so ask for
 # it on those runs, or the log would carry zeros where it goes.
 RAW_PRED_ENV = 'SEND_RAW_PRED'
+# a frame answered this late logs where its time went (_note_rtt)
+STALL_LOG = 0.25
+# round trips kept between rtt_stats() calls: 10 s at 20 Hz, twice over
+RTTS_KEPT = 400
 
 
 class Sent(NamedTuple):
@@ -102,6 +108,9 @@ class JetlinkClient:
     # the newest model output read off the link, whichever call read it: what
     # a frame whose own reply is late publishes again (JetlinkModelState.end)
     self.last_output: np.ndarray | None = None
+    # the frame_id last_output answers: a held frame's plan is this many
+    # frames behind the frame it stands in for (JetlinkModelState.end)
+    self.last_frame_id: int | None = None
     # frames sent and not yet answered, oldest first. More than one after a
     # reply a frame gave up on (infer_end with hold)
     self._in_flight: deque[Sent] = deque()
@@ -110,8 +119,25 @@ class JetlinkClient:
     # frames the server never answered this session, for the log: a lost
     # datagram is one, and to the caller a held frame like any late reply
     self.frames_lost = 0
-    # take a server's offer of frame datagrams (_take_datagrams); the bench's A/B turns it off
+    # frames not sent because max_in_flight were unanswered, and answered
+    # frames' (round trip, server total) in s since the last rtt_stats()
+    self.frames_skipped = 0
+    self._rtts: list[tuple[float, float]] = []
+    # take a server's offer of frame datagrams (_take_datagrams); False keeps frames on the stream, for A/B runs
     self.allow_datagrams = True
+    # does the server take frames in parts (FRAME_PART), by its hello
+    self.frame_parts = False
+    # compress the image when the server offers codec.CODEC (_take_codec);
+    # False keeps frames plain, for A/B runs
+    self.allow_compression = True
+    self.compress = False
+    self._encoder: codec.FrameEncoder | None = None
+    # the frame whose image went ahead as datagrams: its request follows it there
+    self._ahead_by_datagram: int | None = None
+    # a message's seq and its bytes go out together: the frame loop sends
+    # requests and a thread of it sends frames ahead (openpilot.ahead), and
+    # the server drops a seq below the last it saw
+    self._tx = threading.Lock()
 
   # -- construction ---------------------------------------------------------
 
@@ -132,16 +158,19 @@ class JetlinkClient:
     """This end is the USB gadget, over a gadget another process owns.
 
     The owner holds ep0 and the UDC bind for as long as the link is enabled,
-    so a drive starting or ending is no longer an unplug the host has to
-    recover from. See FfsTransport.borrowed.
+    so a drive starting or ending is not an unplug the host has to recover
+    from. See FfsTransport.borrowed.
     """
     from jetlink.transport.ffs import FfsTransport
     return cls(FfsTransport.borrowed(mount, udc, bounce=bounce, owner_gadget=owner_gadget), **kw)
 
   @classmethod
-  def open_tcp(cls, host: str, port: int = 5599, **kw) -> JetlinkClient:
+  def open_tcp(cls, host: str, port: int = 5599, connect_timeout: float = 5.0, **kw) -> JetlinkClient:
+    """Dial a server: a Jetson on the LAN, or a phone over its hotspot (the
+    wifi setting). `connect_timeout` bounds the connect alone; a suspended
+    iOS app can leave one hanging rather than refused."""
     from jetlink.transport.tcp import TcpTransport
-    return cls(TcpTransport.connect(host, port), **kw)
+    return cls(TcpTransport.connect(host, port, timeout=connect_timeout), **kw)
 
   @classmethod
   def open_listen(cls, address: str, timeout: float | None = None, **kw) -> JetlinkClient:
@@ -224,12 +253,17 @@ class JetlinkClient:
 
   # -- handshake ------------------------------------------------------------
 
-  def hello(self, timeout: float = 5.0) -> dict:
+  def hello(self, timeout: float = 5.0, pick: dict | None = None) -> dict:
     """Introduce this client. The server starts its session over on a hello,
     so this is also how a new owner of the gadget takes over one the server
-    never saw end; see Session.greet in JetlinkServer."""
+    never saw end; see Session.greet in JetlinkServer. `pick` is the comma's
+    own big-model pick with its age and its date by the comma's clock, {ref,
+    sha256, nbytes, name, age_s, at}; the answer's `pick` is the newer of it
+    and the server's (PickStore)."""
     seq = self._next_seq()
     client = {'nonce': self.nonce, 'name': self.name}
+    if pick is not None:
+      client['pick'] = pick
     try:
       link = self.t.link_info()
     except Exception:
@@ -242,11 +276,42 @@ class JetlinkClient:
     # its last output is nothing the new model may publish
     self._in_flight.clear()
     self.last_output = None
+    self.last_frame_id = None
     self.frames_lost = 0
     self.t.send_json(P.Msg.HELLO_REQ, seq, {'client': client})
     resp = json.loads(bytes(self._expect(P.Msg.HELLO_RESP, seq, timeout).payload))
     self._take_datagrams(resp)
+    self.frame_parts = bool(resp.get('frame_parts'))
+    self._take_codec(resp)
     return resp
+
+  def _take_codec(self, hello: dict) -> None:
+    """Compressed images when the server lists codec.CODEC in frame_codecs,
+    this end allows it and has zstandard; plain ones otherwise, as before."""
+    offered = hello.get('frame_codecs') or []
+    self.compress = bool(self.allow_compression and codec.CODEC in offered and codec.available())
+    if self.compress:
+      log.info("frames go to the server compressed (%s)", codec.CODEC)
+    elif self._encoder is not None:
+      self._encoder.close()
+      self._encoder = None
+
+  def _encode(self, warped) -> list:
+    """The image as codec.CODEC's buffers, on an encoder for this spec's shape."""
+    shape = tuple(self.spec.warped_shape)
+    if self._encoder is None or self._encoder.shape != shape:
+      if self._encoder is not None:
+        self._encoder.close()
+      self._encoder = codec.FrameEncoder(shape)
+    return self._encoder.encode(_as_bytes(warped, self.spec.warped_nbytes, 'warped'))
+
+  def codec_stats(self) -> dict:
+    """Compression so far on this client, for the log; {} when frames go plain."""
+    e = self._encoder
+    if not self.compress or e is None or not e.frames:
+      return {}
+    return {'codec': codec.CODEC, 'codec_ratio': round(e.raw_bytes / max(1, e.sent_bytes), 2),
+            'codec_kb': round(e.sent_bytes / e.frames / 1024), 'codec_ms': round(e.encode_s / e.frames * 1e3, 2)}
 
   def _take_datagrams(self, hello: dict) -> None:
     """Frames as datagrams when the server offers them (only a phone's server,
@@ -301,7 +366,8 @@ class JetlinkClient:
                     frame_skip: int = DEFAULT_FRAME_SKIP,
                     progress: ProgressFn | None = None,
                     build_timeout: float = 900.0,
-                    should_stop: StopFn | None = None) -> ModelSpec:
+                    should_stop: StopFn | None = None,
+                    fetch: bool = False, ref: str | None = None) -> ModelSpec:
     """Make the server ready to run this model, uploading and building if needed.
 
     Blocks until ready or the build fails, and returns the spec the server
@@ -309,8 +375,12 @@ class JetlinkClient:
     parser rejects an export (tinygrad and the org.tinygrad domain) still runs.
 
     `onnx_path` None means the caller cannot upload (modeld) and a missing
-    engine is EngineMissing. `progress(stage, frac, msg)` has stage in
-    upload/patch/parse/build/load. `should_stop` is polled during long waits.
+    engine is EngineMissing. `fetch` asks a server that lacks the model to
+    download it itself (state downloading, stage download) rather than answer
+    need_upload; one that cannot, or is too old to, answers need_upload as
+    before. `ref` is the catalog ref the model is known by.
+    `progress(stage, frac, msg)` has stage in
+    download/upload/patch/parse/build/load. `should_stop` is polled during long waits.
     """
     self.progress_cb = progress
     self._should_stop = should_stop or (lambda: False)
@@ -318,7 +388,12 @@ class JetlinkClient:
     self._engine_state = None
 
     seq = self._next_seq()
-    self.t.send_json(P.Msg.ENGINE_REQ, seq, {'sha256': sha256, 'nbytes': nbytes, 'frame_skip': frame_skip})
+    request = {'sha256': sha256, 'nbytes': nbytes, 'frame_skip': frame_skip}
+    if fetch:
+      request['fetch'] = True
+    if ref:
+      request['ref'] = ref
+    self.t.send_json(P.Msg.ENGINE_REQ, seq, request)
     resp = json.loads(bytes(self._expect(P.Msg.ENGINE_RESP, seq, 60.0).payload))
     self._engine_state = resp
     log.info("server engine state: %s (%s)", resp['state'], resp.get('detail', ''))
@@ -393,9 +468,49 @@ class JetlinkClient:
 
   # -- inference ------------------------------------------------------------
 
-  def infer_begin(self, warped: np.ndarray, packed: np.ndarray, frame_id: int = 0,
+  def send_frame_part(self, frame_id: int, total: int, pieces, wait: bool = True, restart: bool = False) -> bool:
+    """Send pieces of frame `frame_id` ahead of its INFER_REQ: `pieces` is
+    (offset, buffer) each, where the buffer's bytes go in the frame, and
+    `total` is what all of the frame's parts will carry. The buffers go to
+    the kernel as they are (camera memory included); nothing is copied here.
+    No reply: infer_begin(preloaded=True) finds out whether they all arrived.
+
+    `restart` starts the frame over: parts already sent under this frame id
+    no longer count, as when a frame partly streamed is then sent whole.
+
+    Without `wait`, the part goes only where it can go without waiting for
+    the host, on the channel its request will follow it on
+    (Transport.send_ahead): a gadget's endpoint, or a phone's cable as
+    datagrams. False when it did not go; the frame is then sent whole. Safe
+    to call from a thread other than the frame loop's."""
+    if self.spec is None:
+      raise LinkError("ensure_engine() first")
+    if self.dead:
+      raise LinkError("link previously failed")
+    body = _frame_part(frame_id, total, pieces, restart)
+    try:
+      with self._tx:
+        seq = self._next_seq()
+        if wait:
+          self.t.send(P.Msg.FRAME_PART, seq, body, timeout=self.deadline)
+          return True
+        sent = self.t.send_ahead(P.Msg.FRAME_PART, seq, body)
+        self._ahead_by_datagram = frame_id if sent and self.t.datagrams else None
+        return sent
+    except LinkError:
+      self.dead = True
+      raise
+
+  def frame_sum(self, timeout: float = 1.0) -> tuple[int, int, int]:
+    """Debug: (s1, s2, bytes staged) for the frame as the server holds it."""
+    seq = self._next_seq()
+    self.t.send(P.Msg.FRAME_SUM, seq, timeout=timeout)
+    return P.unpack_frame_sum(self._expect(P.Msg.FRAME_SUM_RESP, seq, timeout).payload)
+
+  def infer_begin(self, warped: np.ndarray | None, packed: np.ndarray, frame_id: int = 0,
                   reset: bool = False, want_state: bool = False, deadline: float | None = None,
-                  skip_if_busy: bool = False) -> int | None:
+                  skip_if_busy: bool = False, preloaded: bool = False, last_pieces=None,
+                  total: int = 0) -> int | None:
     """Send a frame and return immediately with its sequence number.
 
     Split from infer_end so the caller can work while the Jetson is busy;
@@ -420,22 +535,43 @@ class JetlinkClient:
     if self.waiting_for() > self.deadline:
       self.dead = True
       raise LinkError(f"no answer to {len(self._in_flight)} frames in {self.deadline:.1f}s; link abandoned")
-    warped = _as_bytes(warped, self.spec.warped_nbytes, 'warped')
+    if skip_if_busy and not preloaded:
+      limit = getattr(self.t, 'max_in_flight', 0)
+      if limit and len(self._in_flight) >= limit:
+        # the host is behind: a fresh frame later beats one queued behind
+        # the others now, and the image is not even encoded
+        self.frames_skipped += 1
+        return None
     packed = _as_bytes(packed, self.spec.packed_nbytes, 'packed')
-    seq = self._next_seq()
     flags = ((P.Flag.RESET_QUEUES if reset else 0) | (P.Flag.WANT_STATE if want_state else 0)
              | (P.Flag.WANT_HIDDEN if self.want_hidden else 0))
-    parts = (P.pack_infer_req(frame_id, flags), warped, packed)
-    sent = Sent(seq, frame_id, flags, time.monotonic())
+    if preloaded:
+      # the frame went ahead in send_frame_part; its last rows may ride here,
+      # behind the request, as a FRAME_PART's body (`last_pieces`, `total`)
+      parts = (P.pack_infer_req(frame_id, flags | P.Flag.FRAME_PRELOADED), packed)
+      if last_pieces:
+        parts = (*parts, *_frame_part(frame_id, total, last_pieces))
+    elif self.compress:
+      parts = (P.pack_infer_req(frame_id, flags | P.Flag.COMPRESSED), *self._encode(warped), packed)
+    else:
+      parts = (P.pack_infer_req(frame_id, flags), _as_bytes(warped, self.spec.warped_nbytes, 'warped'), packed)
     timeout = self.deadline if deadline is None else deadline
     try:
-      if skip_if_busy and self.t.datagrams:
-        self.t.send_datagrams(P.Msg.INFER_REQ, seq, parts)
-      elif skip_if_busy:
-        if not self.t.try_send(P.Msg.INFER_REQ, seq, parts, timeout=timeout):
-          return None   # the seq is skipped; replies are matched by seq, not counted
-      else:
-        self.t.send(P.Msg.INFER_REQ, seq, parts, timeout=timeout)
+      with self._tx:
+        seq = self._next_seq()
+        sent = Sent(seq, frame_id, flags, time.monotonic())
+        # A request whose frame went ahead follows it on the channel it went
+        # by, where nothing can pass it: as a datagram behind an image sent
+        # as datagrams (and lost with it if a piece was, like a frame sent
+        # whole), else on the stream its parts are on.
+        behind_datagrams = preloaded and self._ahead_by_datagram == frame_id and self.t.datagrams
+        if behind_datagrams or (skip_if_busy and self.t.datagrams and not preloaded):
+          self.t.send_datagrams(P.Msg.INFER_REQ, seq, parts)
+        elif skip_if_busy:
+          if not self.t.try_send(P.Msg.INFER_REQ, seq, parts, timeout=timeout):
+            return None   # the seq is skipped; replies are matched by seq, not counted
+        else:
+          self.t.send(P.Msg.INFER_REQ, seq, parts, timeout=timeout)
     except LinkError:
       self.dead = True
       raise
@@ -507,7 +643,8 @@ class JetlinkClient:
   def _take_reply(self, msg: Message) -> np.ndarray:
     """One INFER_RESP off the stream: checked against the frame it answers,
     its timings and telemetry kept, the frame and any older one taken out of
-    flight. Raises, with the link dead, on anything but a good answer."""
+    flight. Raises NotFinite on Status.NOT_FINITE, the link kept, and with
+    the link dead on anything else but a good answer."""
     while self._in_flight and self._in_flight[0].seq != msg.seq:
       # an older frame the server never answered: it answers in order, so a
       # frame that fell out of its session (a hello between), or whose
@@ -518,12 +655,17 @@ class JetlinkClient:
     if not self._in_flight:
       self.dead = True
       raise LinkError(f'inference response seq {msg.seq} answers no frame sent')
-    _, frame_id, flags, _ = self._in_flight.popleft()
+    _, frame_id, flags, sent_at = self._in_flight.popleft()
     if msg.payload.nbytes < P.INFER_RESP_SIZE:
       self.dead = True
       raise LinkError('inference response is missing its header')
     fid, status, gpu_us, queue_us, total_us = P.unpack_infer_resp(msg.payload)
     self.last_timings = (gpu_us, queue_us, total_us)
+    self._note_rtt(frame_id, time.monotonic() - sent_at, total_us / 1e6)
+    if status == P.Status.NOT_FINITE and fid == frame_id:
+      # the server's session goes on, keeping nothing of the frame
+      # (Session.infer), so the link stays and last_output is the one before
+      raise P.NotFinite(f"inference output is not finite: NOT_FINITE (frame {fid})")
     if status != P.Status.OK:
       self.dead = True
       raise LinkError(f"inference failed: {_name(P.Status, status)} (frame {fid})")
@@ -553,7 +695,35 @@ class JetlinkClient:
                   receive['prepare'] * 1e3, receive['read_wait'] * 1e3, receive['handoff'] * 1e3,
                   gpu_us / 1e3, queue_us / 1e3, total_us / 1e3)
     self.last_output = _whole_output(self.spec, np.frombuffer(msg.payload, np.float32, n, P.INFER_RESP_SIZE), whole)
+    self.last_frame_id = frame_id
     return self.last_output
+
+  def _note_rtt(self, frame_id: int, rtt: float, server: float) -> None:
+    """A frame's round trip, for rtt_stats, and one answered past STALL_LOG
+    to the log with where its time went."""
+    if len(self._rtts) < RTTS_KEPT:
+      self._rtts.append((rtt, server))
+    if rtt > STALL_LOG:
+      log.warning('frame %d answered after %.0f ms: server %.0f ms, link %.0f ms (%d more in flight)',
+                  frame_id, rtt * 1e3, server * 1e3, (rtt - server) * 1e3, len(self._in_flight))
+
+  def rtt_stats(self) -> dict:
+    """The frames answered since the last call: round trip, the server's own
+    time and the link's (the rest), in ms, with the frames skipped
+    (max_in_flight) and lost; the window starts over. {} when nothing
+    happened."""
+    rtts, self._rtts = self._rtts, []
+    skipped, self.frames_skipped = self.frames_skipped, 0
+    if not rtts:
+      return {'n': 0, 'skipped': skipped} if skipped else {}
+    a = np.array(rtts) * 1e3
+    link = a[:, 0] - a[:, 1]
+
+    def pct(x, q):
+      return round(float(np.percentile(x, q)), 1)
+    return {'n': len(a), 'rtt_p50': pct(a[:, 0], 50), 'rtt_p90': pct(a[:, 0], 90), 'rtt_p99': pct(a[:, 0], 99),
+            'rtt_max': round(float(a[:, 0].max()), 1), 'server_p50': pct(a[:, 1], 50), 'server_p90': pct(a[:, 1], 90),
+            'link_p50': pct(link, 50), 'link_p90': pct(link, 90), 'skipped': skipped, 'lost': self.frames_lost}
 
   def infer(self, warped: np.ndarray, packed: np.ndarray, frame_id: int = 0,
             reset: bool = False, deadline: float | None = None,
@@ -588,6 +758,9 @@ class JetlinkClient:
     # a closed client is as dead as a failed one: whoever still holds it must
     # open a new one rather than reuse a closed socket or endpoint file
     self.dead = True
+    if self._encoder is not None:
+      self._encoder.close()
+      self._encoder = None
     self.t.close()
 
 
@@ -620,6 +793,13 @@ def _whole_output(spec: ModelSpec, reply: np.ndarray, whole: bool) -> np.ndarray
   out[start:stop] = 0
   out[stop:] = reply[start:]
   return out
+
+
+def _frame_part(frame_id: int, total: int, pieces, restart: bool = False) -> tuple:
+  """A FRAME_PART's body for `pieces`, (offset, buffer) each: its head, then
+  the buffers as they are, nothing copied."""
+  views = [memoryview(b).cast('B') for _, b in pieces]
+  return (P.pack_frame_part(frame_id, total, [(o, v.nbytes) for (o, _), v in zip(pieces, views, strict=True)], restart=restart), *views)
 
 
 def _as_bytes(buf, expect: int, name: str) -> memoryview:

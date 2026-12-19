@@ -27,7 +27,41 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from jetlink.openpilot.interface import MODES, Keys
+from jetlink.openpilot.interface import MODES, PORT_MODES, WIFI_DIAL, Keys
+
+# With no dial file the wifi setting finds the phone itself, so choosing Wi-Fi
+# in the panels is all it takes: the newest beacon a phone's app sends on any
+# network the comma is on (discovery), else the gateway on wlan0, which is the
+# phone on its own hotspot (an iPhone's is WIFI_DIAL), else WIFI_DIAL.
+# Where the wifi setting dials instead: one
+# line, "host[:port]" (a LAN with static addresses, 192.168.61.2), a network
+# interface whose default gateway is the phone (wlan0, on any phone's hotspot),
+# the phone's name on a network both are on (a car's router whose DNS knows
+# the phone, jetlink-phone.lan), or `auto` / `auto:<id>`: the phone found by
+# the beacons its app sends (discovery), on any network, set once.
+# A server named here also makes a usb or ios setting wifi: a fork's comma side
+# read this file before the wifi setting existed, with the link set to iOS, and
+# that comma must not start holding the port (and drop a red panda on a hub)
+# after an update. Absent or empty is the setting as it reads.
+DIAL_FILE = Path('/data/jetlink_tcp_server')
+DIAL_PORT = WIFI_DIAL[1]
+# Over Wi-Fi each frame publishes the previous frame's answer
+# (model_state.PIPELINE_SHIFT): on by default, as every drive over a hotspot
+# has run since it proved itself, so a comma set to Wi-Fi from its panel needs
+# no SSH. PIPELINE_OFF_FILE present turns it off; PIPELINE_FILE, the old way
+# to turn it on, changes nothing now. Read when a large model is built
+PIPELINE_FILE = Path('/data/jetlink_pipeline')
+PIPELINE_OFF_FILE = Path('/data/jetlink_pipeline_off')
+# the kernel's IPv4 routing table, where an interface's default gateway is
+ROUTE_FILE = Path('/proc/net/route')
+# the network interfaces there are, by name: a name that is none is a host name
+NET_DIR = Path('/sys/class/net')
+# the dial file's word for: find the phone by its beacons (discovery)
+AUTO = 'auto'
+# where `auto` falls back to the gateway without a beacon: a phone's own hotspot
+AUTO_IFACE = 'wlan0'
+# how long a host name may take to resolve before the join tries again
+RESOLVE_TIMEOUT = 2.0
 
 
 class FileParams:
@@ -79,7 +113,15 @@ class Settings:
     """The Jetlink setting, one of MODES. Unset or unreadable is 'off'; manager
     writes the default before anything runs."""
     index = self.params.get_int(self.keys.link)
-    return MODES[index] if index is not None and 0 <= index < len(MODES) else 'off'
+    mode = MODES[index] if index is not None and 0 <= index < len(MODES) else 'off'
+    if mode in PORT_MODES and dial_configured() is not None:
+      return 'wifi'
+    return mode
+
+  def holds_port(self, mode: str | None = None) -> bool:
+    """Does the setting take the comma's USB port (USB or iOS)? Off and Wi-Fi
+    leave it alone. `mode` is the setting when the caller has read it already."""
+    return (self.mode() if mode is None else mode) in PORT_MODES
 
   def offroad(self) -> bool:
     """Is the car parked? The owner runs onroad too, to keep hold of the gadget,
@@ -103,3 +145,99 @@ class Settings:
       except OSError:
         out[key] = 0
     return out
+
+
+def dial_configured() -> str | None:
+  """What DIAL_FILE says, or None when it names nothing."""
+  try:
+    return DIAL_FILE.read_text().strip() or None
+  except (OSError, UnicodeDecodeError):
+    return None
+
+
+def pipelined() -> bool:
+  """Pipelined over Wi-Fi unless PIPELINE_OFF_FILE is there."""
+  try:
+    return not PIPELINE_OFF_FILE.exists()
+  except OSError:
+    return True
+
+
+def _gateway(iface: str) -> str | None:
+  """The default gateway on `iface`, from the kernel's routing table, or None."""
+  import socket
+  import struct
+  try:
+    rows = ROUTE_FILE.read_text().splitlines()[1:]
+  except OSError:
+    return None
+  for row in rows:
+    fields = row.split()
+    if len(fields) > 2 and fields[0] == iface and fields[1] == '00000000':
+      return socket.inet_ntoa(struct.pack('<L', int(fields[2], 16)))
+  return None
+
+
+def _resolve(name: str, timeout: float = RESOLVE_TIMEOUT) -> str | None:
+  """`name`'s IPv4 address, or None when it does not resolve within `timeout`."""
+  import socket
+  from concurrent.futures import ThreadPoolExecutor
+  from concurrent.futures import TimeoutError as Late
+  pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='jetlink-resolve')
+  try:
+    found = pool.submit(socket.getaddrinfo, name, None, socket.AF_INET, socket.SOCK_STREAM).result(timeout)
+  except (OSError, UnicodeError, Late):
+    return None
+  finally:
+    pool.shutdown(wait=False)
+  return found[0][4][0] if found else None
+
+
+def _discovered(ident: str | None, fallback: tuple[str, int] | None = None) -> tuple[str, int]:
+  """The phone by its beacons (dial file `auto`, or none at all), else the
+  gateway on AUTO_IFACE, which is the phone on its own hotspot (an iPhone
+  sends no beacons), else `fallback`. Raises ConnectionError when there is
+  none of them."""
+  from jetlink.openpilot import discovery
+  found = discovery.find(ident)
+  if found is not None:
+    return found
+  gateway = _gateway(AUTO_IFACE)
+  if gateway is None:
+    if fallback is not None:
+      return fallback
+    raise ConnectionError(f"no beacon from {'phone ' + ident if ident else 'a phone'} and no gateway on {AUTO_IFACE}")
+  return gateway, DIAL_PORT
+
+
+def wifi_dial(default: tuple[str, int] = WIFI_DIAL) -> tuple[str, int]:
+  """Where the wifi setting dials now: DIAL_FILE's server, else `default`.
+  Raises ConnectionError while an interface the file names is down or has no
+  gateway, or a host name it names does not resolve, so the join tries again
+  rather than dials somewhere else."""
+  import ipaddress
+  value = dial_configured()
+  if value is None:
+    # WIFI_DIAL stands for no server named: find the phone. A caller that
+    # names its own server (a bench, a test) is dialed as it says
+    return _discovered(None, fallback=WIFI_DIAL) if default == WIFI_DIAL else default
+  if value == AUTO or value.startswith(AUTO + ':'):
+    return _discovered(value[len(AUTO) + 1:] or None)
+  host, sep, port = value.rpartition(':')
+  if not sep:
+    host, port = value, ''
+  try:
+    ipaddress.ip_address(host)
+  except ValueError:
+    if (NET_DIR / host).exists():
+      gateway = _gateway(host)
+      if gateway is None:
+        raise ConnectionError(f"{host} (from {DIAL_FILE}) is down or has no gateway") from None
+      host = gateway
+    else:
+      # not an interface here: the phone's name, on a network whose DNS knows it
+      address = _resolve(host)
+      if address is None:
+        raise ConnectionError(f"{host} (from {DIAL_FILE}) is no interface and does not resolve") from None
+      host = address
+  return host, int(port) if port.isdigit() else DIAL_PORT

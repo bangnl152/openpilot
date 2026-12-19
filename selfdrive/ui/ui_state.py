@@ -287,6 +287,8 @@ class UIState(UIStateSP):
     self.chestnut_active = self.params.get("ChestnutActive")
     self.chestnut_loading = self.params.get_bool("ChestnutLoading")
     self.jetlink = None if self.chestnut_present else jetlink_adapter.status()
+    chestnut_bundle = self.params.get("ModelManager_ActiveBundleChestnut") or {}
+    self.chestnut_model_name = chestnut_bundle.get("displayName", "") if isinstance(chestnut_bundle, dict) else ""
     now = time.monotonic()
     if read_int(TYPEC_CC_ORIENTATION_PATH) != 0:
       self.usb_disconnected_ts = None
