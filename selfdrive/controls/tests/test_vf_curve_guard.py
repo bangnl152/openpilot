@@ -324,3 +324,45 @@ def test_room_comes_back_slowly(tmp_path):
   for _ in range(50):                       # back near the centre for 0.5 s
     g.update(k, _model(k, -1.0), _V, True)
   assert g.room == pytest.approx(50 * G.ROOM_RATE_UP * G.DT_CTRL, abs=0.02)
+
+
+def _store(tmp_path, monkeypatch):
+  store = tmp_path / "qmpilot"
+  legacy = tmp_path / "params" / "VfCurveGuard"
+  monkeypatch.setattr(G, "STORE_DIRS", (store,))
+  monkeypatch.setattr(G, "LEGACY_PATH", legacy)
+  return store / "VfCurveGuard", legacy
+
+
+def test_switch_is_stored_outside_params(tmp_path, monkeypatch):
+  stored, legacy = _store(tmp_path, monkeypatch)
+  assert G.curve_guard_enabled()                 # nothing stored: on
+  G.set_curve_guard(False)
+  assert stored.read_text() == "0"
+  assert not legacy.exists()
+  assert not G.curve_guard_enabled()
+  assert not CurveGuard().enabled
+  G.set_curve_guard(True)
+  assert G.curve_guard_enabled()
+
+
+def test_switch_wins_over_an_old_params_file(tmp_path, monkeypatch):
+  stored, legacy = _store(tmp_path, monkeypatch)
+  legacy.parent.mkdir(parents=True)
+  legacy.write_text("0")
+  assert not G.curve_guard_enabled()             # the old way still works until a reboot
+  G.set_curve_guard(True)
+  assert G.curve_guard_enabled()
+
+
+def test_switch_off_in_a_drive_is_picked_up(tmp_path, monkeypatch):
+  _store(tmp_path, monkeypatch)
+  g = CurveGuard()
+  k = -0.012
+  _settle(g, k, _model(k, -1.0))
+  assert g.correction != 0
+  G.set_curve_guard(False)
+  for _ in range(G.PARAM_CHECK_FRAMES):
+    out = g.update(k, _model(k, -1.0), _V, True)
+  assert not g.enabled
+  assert out == k and g.correction == 0.0
