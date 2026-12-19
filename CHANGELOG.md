@@ -1,10 +1,11 @@
-qmpilot 2026.12.19-03 (2026-12-19)
+qmpilot 2026.12.19-04 (2026-12-19)
 ========================
 * Model nhỏ trên comma 4 lấy catalog v27, chestnut lấy catalog v28.
 * modeld chạy model fused theo kích thước camera và giữ input packed trên QCOM.
 * Mở lại USB chestnut khi lần đầu bị Access denied lúc boot, và không reset panda làm rớt hub USB.
 * Đồng bộ giao diện qmpilot (font Michroma, thay nhãn qmpilot, chọn đủ thư mục model, vô lăng xanh dương khi big model lái).
 * Radar VF8/VF9 dùng đường lead MRR mới.
+* Thêm long_gate chặn lệnh ga dọc OP khi SCAM ACC chưa Active (mode 4), chống vọt ga khi chuyển chế độ.
 * Boost mô-men theo kế hoạch của model. Đường hệ số VF8/VF9 trên release vẫn là 0.5 đến 0.8, boost không vượt 0.8.
 * Chuyển làn vẫn từ 33 km/h. Giám sát tài xế vẫn mức trung bình.
 
