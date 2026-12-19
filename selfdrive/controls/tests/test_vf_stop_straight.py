@@ -55,10 +55,12 @@ def test_braking_to_a_stop_straightens_at_the_rate_and_never_turns_further():
   assert _run(g, 1, -0.012, 3.0, a=-0.4)[-1] == 0.0  # the model flips side: still straight
 
 
-def test_follows_the_model_when_it_is_already_closer_to_straight():
+def test_straightens_at_the_rate_even_when_the_model_jumps_to_straight():
   g = StopStraight()
   _run(g, 50, 0.004, 20.0)
-  assert _run(g, 1, 0.001, 4.0, a=-0.5)[-1] == 0.001
+  outs = _run(g, 100, 0.0, 4.0, a=-0.5)
+  assert outs[0] == pytest.approx(0.004 - S.STRAIGHT_RATE * DT)
+  assert outs[-1] == 0.0
 
 
 @pytest.mark.parametrize("standstill,v_kph", [(True, 0.0), (False, 0.5)])
@@ -92,7 +94,8 @@ def test_blinker_lifts_the_cap_but_keeps_a_rate():
   g = StopStraight()
   _stop(g)
   outs = _run(g, 200, 0.03, 3.0, a=0.5, blinker=True)
-  assert outs[9] == pytest.approx(10 * S.BLINKER_RATE * DT)
+  steps = [b - a for a, b in zip([0.0] + outs[:-1], outs, strict=True)]
+  assert max(steps) == pytest.approx(S.BLINKER_RATE * DT)
   assert outs[-1] == pytest.approx(0.03)
 
 
@@ -162,3 +165,21 @@ def test_lat_dropping_by_itself_is_not_the_driver():
   outs = _run(g, 600, -0.025, 3.0, a=0.6)                      # from the wheel (-0.02) down to the cap, slowly
   assert outs[-1] == pytest.approx(-S.PULL_CAP)
   assert all(abs(b - a) <= S.PULL_RATE * DT + 1e-12 for a, b in zip(outs[:-1], outs[1:], strict=True))
+
+
+def test_creep_to_the_stop_does_not_count_as_pulling_away():
+  # 000000bc 07:33:54 18/12: 1.4-2 km/h, aEgo +0.08..+0.16 for 1.5 s before the stop
+  g = StopStraight()
+  _run(g, 50, 0.01, 20.0)
+  _run(g, 300, -0.005, 3.0, a=-0.4)                           # braking: the wheel back to straight
+  outs = _run(g, 150, -0.007, 1.5, a=0.15)
+  assert g.holding and all(o == 0.0 for o in outs)
+
+
+def test_pull_away_needs_0_2_s_of_real_acceleration():
+  g = StopStraight()
+  _stop(g)
+  _run(g, int(S.PULL_S / DT) - 1, -0.02, 0.5, a=0.5)
+  assert g.holding
+  _run(g, 2, -0.02, 0.8, a=0.5)
+  assert g.pulling

@@ -16,7 +16,7 @@ away from straight), so when lateral drops at the
 stop (it does on VinFast, and the packaged controller then holds the wheel
 where it was: -34.5 deg on 000000d4) the wheel is held straight.
 
-Pulling away after a stop (aEgo > PULL_A above STOPPED_KPH, or past
+Pulling away after a stop (aEgo > PULL_A for PULL_S, or past
 APPROACH_KPH) the model's curvature comes back under rules, not at once
 (000000d4 13:37:04 asked -85..-93 deg at 2-3 km/h): |k| is capped at PULL_CAP
 (about 10 deg on VF9) up to PULL_CAP_KPH[0], the cap opens to PULL_CAP_OPEN at
@@ -40,7 +40,8 @@ KPH = 1 / 3.6
 APPROACH_KPH = 6.0        # below this, braking counts as stopping
 STOPPED_KPH = 1.0         # below this (or standstill) the car is stopped
 BRAKE_A = -0.15           # m/s^2: braking
-PULL_A = 0.1              # m/s^2: pulling away
+PULL_A = 0.25             # m/s^2: pulling away (a 1-2 km/h creep to the stop wobbles +-0.15: 000000bc 07:33:54)
+PULL_S = 0.2              # s: ... held this long
 STRAIGHT_RATE = 0.008     # 1/m per s: ~35 deg/s back to straight
 
 PULL_CAP = 0.0025         # 1/m: ~10 deg of wheel on VF9 (4275 deg per 1/m on 000000d4)
@@ -107,14 +108,16 @@ class StopStraight:
     self.pulling = False      # pulling away after a stop: cap + rate limit
     self.driver_turned = False  # the driver took the wheel while pulling away: no cap
     self.out = 0.0            # last curvature sent while lateral was on
+    self._accel_t = 0.0       # how long aEgo has been above PULL_A
 
-  def _update_hold(self, v_kph: float, a_ego: float, standstill: bool) -> None:
+  def _update_hold(self, v_kph: float, a_ego: float, standstill: bool, dt: float) -> None:
+    self._accel_t = self._accel_t + dt if a_ego > PULL_A else 0.0
     stopped = standstill or v_kph < STOPPED_KPH
-    if stopped or (v_kph < APPROACH_KPH and a_ego < BRAKE_A):
+    if (stopped and self._accel_t < PULL_S) or (v_kph < APPROACH_KPH and a_ego < BRAKE_A):
       self.holding = True
       self.pulling = False
       self.driver_turned = False
-    elif self.holding and (v_kph >= APPROACH_KPH or a_ego > PULL_A):
+    elif self.holding and (v_kph >= APPROACH_KPH or self._accel_t >= PULL_S):
       self.holding = False
       self.pulling = True
 
@@ -131,7 +134,7 @@ class StopStraight:
       return curvature
 
     v_kph = float(v_ego) / KPH
-    self._update_hold(v_kph, a_ego, standstill)
+    self._update_hold(v_kph, a_ego, standstill, dt)
     if self.pulling and steering_pressed:
       self.driver_turned = True   # the driver steers this pull-away themselves (lateral also drops on VinFast)
 
@@ -146,11 +149,9 @@ class StopStraight:
 
     k = curvature
     if self.holding:
-      # only toward straight, at STRAIGHT_RATE; follow the model when it is already closer to straight
+      # only toward straight, never faster than STRAIGHT_RATE
       step = STRAIGHT_RATE * dt
-      k_toward = self.out - min(step, abs(self.out)) * (1.0 if self.out > 0 else -1.0)
-      same_side = curvature * self.out > 0.0
-      k = curvature if same_side and abs(curvature) < abs(k_toward) else k_toward
+      k = self.out - min(step, abs(self.out)) * (1.0 if self.out > 0.0 else -1.0)
     if self.pulling:
       if blinker or self.driver_turned:
         rate = BLINKER_RATE
