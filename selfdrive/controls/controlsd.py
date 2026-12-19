@@ -18,6 +18,7 @@ from opendbc.car.vehicle_model import VehicleModel
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.lane_centering import LaneCenteringController
 from openpilot.selfdrive.controls.lib.vf_curve_guard import CurveGuard, curve_offset_fade
+from openpilot.selfdrive.controls.lib.vf_stop_straight import StopStraight
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle, STEER_ANGLE_SATURATION_THRESHOLD
@@ -92,6 +93,7 @@ class Controls(ControlsExt, ModelStateBase):
     self.desired_curvature = 0.0
     self.lane_centering = LaneCenteringController()
     self.curve_guard = CurveGuard() if self.CP.brand == "vinfast" else None
+    self.stop_straight = StopStraight() if self.CP.brand == "vinfast" else None
 
     active_bundle = get_active_bundle(self.params)
     self.use_curvature_tune_model = (
@@ -278,6 +280,13 @@ class Controls(ControlsExt, ModelStateBase):
           lanes=lanes_from_model(model_v2) if self.radar_nudge.infocan else None,
         )
       new_desired_curvature = new_desired_curvature + radar_nudge_kappa
+
+    # vf: wheel straight when the car stops (braking to a stop / stopped), not while it drives slow
+    if self.stop_straight is not None:
+      new_desired_curvature = self.stop_straight.update(
+        new_desired_curvature, CS.vEgo, CS.aEgo, CS.standstill, CC.latActive,
+        blinker=bool(CS.leftBlinker or CS.rightBlinker), steering_pressed=bool(CS.steeringPressed),
+      )
 
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
 
