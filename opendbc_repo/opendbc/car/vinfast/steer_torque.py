@@ -5,6 +5,7 @@ Max angle for full factor:
   VF8 2023-24 production / VF9       100
   VF8 non-production only            470
 """
+import os
 from pathlib import Path
 
 _VF6_MAX_ANGLE = 180.0
@@ -77,7 +78,13 @@ RATE_UP = 0.5
 RATE_DOWN = 0.3
 RATE_DOWN_LANE_CHANGE = 0.8
 
-PARAM_PATH = Path("/data/params/d/VinFastAdaptiveTorque")
+# bang-vf9-c4: OFF unless /data/qmpilot/VinFastAdaptiveTorque is 1 (the switch
+# "VinFast - Adaptive torque" next to curve guard). Not /data/params/d: manager
+# deletes unknown keys there on every start. Off, the factor is the angle curve
+# above, unchanged, and controlsd sends no plan hints.
+PARAM = "VinFastAdaptiveTorque"
+STORE_DIRS = (Path("/data/qmpilot"), Path("/persist/qmpilot"))
+PARAM_PATH = None         # None: STORE_DIRS
 PARAM_CHECK_FRAMES = 100
 
 
@@ -90,11 +97,41 @@ def _interp(x, xp, fp):
   return fp[-1]
 
 
-def _read_enabled() -> bool:
-  try:
-    return PARAM_PATH.read_text(encoding="utf-8").strip().lower() not in ("0", "false")
-  except OSError:
-    return True
+def _paths(path=None) -> list[Path]:
+  if path is not None:
+    return [Path(path)]
+  return [d / PARAM for d in STORE_DIRS]
+
+
+def _read_enabled(path=PARAM_PATH) -> bool:
+  """Default OFF. The first readable 0/1 wins."""
+  for p in _paths(path):
+    try:
+      text = p.read_text(encoding="utf-8").strip().lower()
+    except OSError:
+      continue
+    if text in ("1", "true"):
+      return True
+    if text in ("0", "false"):
+      return False
+  return False
+
+
+def adaptive_torque_enabled(path=PARAM_PATH) -> bool:
+  return _read_enabled(path)
+
+
+def set_adaptive_torque(on: bool, path=PARAM_PATH) -> None:
+  """Store the switch; card and controlsd pick it up within a few seconds."""
+  text = "1" if on else "0"
+  for dest in _paths(path):
+    try:
+      dest.parent.mkdir(parents=True, exist_ok=True)
+      tmp = dest.with_name(dest.name + ".tmp")
+      tmp.write_text(text, encoding="utf-8")
+      os.replace(tmp, dest)
+    except OSError:
+      pass
 
 
 def hint_from_params(params) -> tuple[float, bool]:
@@ -115,10 +152,11 @@ def hint_from_params(params) -> tuple[float, bool]:
 
 
 class AdaptiveTorque:
-  def __init__(self):
+  def __init__(self, param_path=PARAM_PATH):
+    self.param_path = param_path
     self.boost = 0.0
     self.err_f = 0.0
-    self.enabled = _read_enabled()
+    self.enabled = _read_enabled(param_path)
     self._check = 0
 
   def update(self, lat_active: bool, cmd_deg: float, actual_deg: float, plan_accel: float,
@@ -126,7 +164,16 @@ class AdaptiveTorque:
     self._check += 1
     if self._check >= PARAM_CHECK_FRAMES:
       self._check = 0
-      self.enabled = _read_enabled()
+      self.enabled = _read_enabled(self.param_path)
+
+    if not self.enabled:
+      self.boost = 0.0
+      self.err_f = 0.0
+      return 0.0
+    if steering_pressed:
+      # bang-vf9-c4: the driver has the wheel; give the EPS its plain factor back now, not
+      # over ~1 s at RATE_DOWN (the wheel would stay up to 0.3 heavier while they turn it)
+      self.boost = 0.0
 
     err = cmd_deg - actual_deg
     lagging = abs(cmd_deg) > ERR_MIN_CMD_DEG and err * cmd_deg > 0.0

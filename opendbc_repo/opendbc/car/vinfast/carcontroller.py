@@ -262,3 +262,22 @@ class CarController:
 
   def __getattr__(self, name):
     return getattr(self._impl, name)
+
+
+# bang-vf9-c4: the class above is not what runs. sys.modules[__name__] was swapped for the
+# packaged carcontroller_impl .so before it was defined, and that .so (unchanged since
+# 7c2a2c1) was built before adaptive torque, so qmpilot 1de272e never updated the boost:
+# ADAPTIVE_TORQUE.boost stayed 0 on every car. Hook the same update into the packaged class,
+# ahead of its update(), with the same CC / CC_SP / CS. Off (the default), update() only
+# zeroes the boost and the CAN output is the packaged controller's, byte for byte.
+_PackagedCarController = _mod.CarController
+
+
+class _AdaptiveTorqueCarController(_PackagedCarController):
+  def update(self, CC, CC_SP, CS, now_nanos):
+    CarController._update_adaptive_torque(self, CC, CC_SP, CS)
+    return super().update(CC, CC_SP, CS, now_nanos)
+
+
+_AdaptiveTorqueCarController.__name__ = _AdaptiveTorqueCarController.__qualname__ = "CarController"
+_mod.CarController = _AdaptiveTorqueCarController
