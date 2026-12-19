@@ -20,7 +20,7 @@ from openpilot.sunnypilot.models.constants import Meta, MetaSimPose, MetaTombRai
 from openpilot.system.hardware.hw import Paths
 
 # SET ME TO THE EXACT JSON VERSION WE SET IN SUNNYPILOT_MODELS REPO
-REQUIRED_JSON_VERSION = 19
+REQUIRED_JSON_VERSION = 21
 
 CUSTOM_MODEL_PATH = Paths.model_root()
 METADATA_PATH = Path(__file__).parent / '../models/supercombo_metadata.pkl'
@@ -109,7 +109,9 @@ def _bundle_needs_reset(active_bundle: custom.ModelManagerSP.ModelBundle, availa
         break
 
     if matching_bundle is None:
-      return True
+      # An empty or still-loading catalog is not proof the installed model is bad.
+      # Deleting it makes the manager download the same model again after each boot.
+      return not _bundle_is_valid_locally(active_bundle)
     if active_bundle.minimumSelectorVersion != matching_bundle.minimumSelectorVersion:
       return True
 

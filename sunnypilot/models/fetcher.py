@@ -11,7 +11,7 @@ import requests
 from requests.exceptions import (SSLError, RequestException, HTTPError)
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
-from openpilot.sunnypilot.models.helpers import ensure_pmv2_lat_override, is_bundle_version_compatible
+from openpilot.sunnypilot.models.helpers import REQUIRED_JSON_VERSION, ensure_pmv2_lat_override, is_bundle_version_compatible
 
 from cereal import custom
 
@@ -120,9 +120,13 @@ class ModelCache:
 
 
 class ModelFetcher:
-  """Handles fetching and caching of model data from remote source"""
-  MODEL_URL = "https://raw.githubusercontent.com/sunnypilot/sunnypilot-models/refs/heads/gh-pages/docs/driving_models_v22.json"
-  MODEL_URL_CHESTNUT = "https://raw.githubusercontent.com/sunnypilot/sunnypilot-models/refs/heads/gh-pages/docs/driving_models_chestnut_v25.json"
+  """Handles fetching and caching of model data from remote source.
+
+  Catalog URLs and selector version match sunnypilot staging
+  (driving_models_v27.json / driving_models_chestnut_v28.json, selector 21).
+  """
+  MODEL_URL = "https://raw.githubusercontent.com/sunnypilot/sunnypilot-models/refs/heads/gh-pages/docs/driving_models_v27.json"
+  MODEL_URL_CHESTNUT = "https://raw.githubusercontent.com/sunnypilot/sunnypilot-models/refs/heads/gh-pages/docs/driving_models_chestnut_v28.json"
   CHESTNUT_INDEX_OFFSET = 10000
 
   def __init__(self, params: Params):
@@ -137,6 +141,10 @@ class ModelFetcher:
     """
     url = url or self.MODEL_URL
     cache = cache or self.model_cache
+    if cache is self.chestnut_cache and (catalog := self._jetlink_catalog()) is not None:
+      cache.set(catalog)
+      cloudlog.debug("Big-model cache updated from jetlink's model index")
+      return self.model_parser.parse_models(catalog)
     try:
       response = requests.get(url, timeout=10)
 
@@ -149,10 +157,6 @@ class ModelFetcher:
       response.raise_for_status()
 
       json_data = response.json()
-      if cache is self.chestnut_cache:
-        from openpilot.sunnypilot import jetlink_adapter
-        if jetlink_adapter.should_extend_catalog():
-          json_data = jetlink_adapter.extend_catalog(json_data)
       cache.set(json_data)
       cloudlog.debug("Successfully updated models cache")
       return self.model_parser.parse_models(json_data)
@@ -168,8 +172,20 @@ class ModelFetcher:
 
     return None
 
-  def _bundles(self, cache: ModelCache, url: str, index_offset: int = 0) -> list[custom.ModelManagerSP.ModelBundle]:
+  def _jetlink_catalog(self) -> dict | None:
+    """Jetlink's model index when the link is on and no chestnut is fitted.
+
+    Link off, a chestnut, or a failed fetch keeps sunnypilot's list.
+    """
+    from openpilot.sunnypilot import jetlink_adapter
+    if not jetlink_adapter.link_on() or not jetlink_adapter.lists_big_models():
+      return None
+    return jetlink_adapter.big_catalog(REQUIRED_JSON_VERSION)
+
+  def _bundles(self, cache: ModelCache, url: str, index_offset: int = 0, fresh_key: str | None = None) -> list[custom.ModelManagerSP.ModelBundle]:
     cached_data, is_expired = cache.get()
+    if fresh_key and cached_data and not cached_data.get(fresh_key):
+      is_expired = True
 
     bundles = None
     if cached_data and not is_expired:

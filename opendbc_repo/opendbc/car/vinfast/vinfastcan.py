@@ -38,6 +38,7 @@ sys.modules[__name__] = _mod
 
 # Host overlay: angle-based Torq_Fact_Req, scaled down while the driver yield
 # blend is up (same as vf-dev-c3xl-mads / vf-dev-c4).
+from opendbc.car.vinfast import steer_torque as _steer_torque
 from opendbc.car.vinfast.steer_torque import torque_factor as _torque_factor
 from opendbc.car.vinfast.values import CANBUS as _CANBUS
 
@@ -59,6 +60,7 @@ def create_steering_control(packer, CP, frame, apply_angle, lat_active, yield_bl
   alive = frame % 15
   factor = _torque_factor(apply_angle, lat_active, CP.carFingerprint)
   if lat_active:
+    factor = _steer_torque.apply_boost(factor, _steer_torque.ADAPTIVE_TORQUE.boost, CP.carFingerprint)
     factor = scale_torque_factor(factor, yield_blend)
   # Always publish the angle request. Zeroing AOLReq on every lat drop (override
   # flap mid U-turn) yanked the EPS from ~450° to 0 on 00000451 / 36ee 0000000c.

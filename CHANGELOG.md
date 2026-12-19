@@ -1,3 +1,12 @@
+qmpilot 2026.12.19-01 (2026-12-19)
+========================
+* Model nhỏ trên comma 4 lấy catalog v27, chestnut lấy catalog v28.
+* modeld chạy model fused theo kích thước camera và giữ input packed trên QCOM.
+* Mở lại USB chestnut khi lần đầu bị Access denied lúc boot, và không reset panda làm rớt hub USB.
+* Radar VF8/VF9 dùng đường lead MRR mới.
+* Boost mô-men theo kế hoạch của model. Đường hệ số VF8/VF9 trên release vẫn là 0.5 đến 0.8, boost không vượt 0.8.
+* Chuyển làn vẫn từ 33 km/h. Giám sát tài xế vẫn mức trung bình.
+
 sunnypilot Version 2026.002.000 (2026-xx-xx)
 ========================
 

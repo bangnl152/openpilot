@@ -7,10 +7,17 @@ from tinygrad.dtype import dtypes
 from tinygrad.uop.ops import UOp, Ops, Variable
 from tinygrad.engine.jit import GraphRunner, MultiGraphRunner
 
+def _as_hcq(device: str) -> HCQCompiled | None:
+  """NPY/PYTHON host buffers appear in packed warps; they are not HCQ devices."""
+  d = Device[device]
+  return cast(HCQCompiled, d) if isinstance(d, HCQCompiled) else None
+
 class HCQGraph(MultiGraphRunner):
   def __init__(self, *args, **kwargs):
     super().__init__(*args, **kwargs)
-    self.devices = list({cast(HCQCompiled, Device[b.device]) for (_,_,bufs,_) in self.calls for b in bufs})
+    # Host-side devices (NPY/PYTHON) show up when packed warps feed tfm from numpy.
+    # They are not HCQCompiled and have no _is_cpu — only keep real HCQ devices here.
+    self.devices = list({d for (_,_,bufs,_) in self.calls for b in bufs if (d := _as_hcq(b.device)) is not None})
 
     # CPU Device is always last
     self.devices = sorted(self.devices, key=lambda x: 1 if x._is_cpu() else 0)
@@ -85,14 +92,13 @@ class HCQGraph(MultiGraphRunner):
     for j, ((_, ast, bufs, device_vars), runtime) in enumerate(zip(self.calls, self.runtimes)):
       is_xfer = ast.op is Ops.COPY and hasattr(alc:=Device[bufs[0].device].allocator, '_transfer') and alc.supports_transfer \
                 and bufs[0].device.split(":")[0] == bufs[1].device.split(":")[0]
-      ji_devs = [cast(HCQCompiled, Device[b.device]) for b in bufs] if is_xfer else []
+      ji_devs = [d for b in bufs if (d := _as_hcq(b.device)) is not None] if is_xfer else []
       is_rdma = len(ji_devs) > 0 and not any(d._is_cpu() for d in ji_devs) and len(set(d.peer_group for d in ji_devs)) > 1
 
       if runtime is not None: enqueue_dev: HCQCompiled = runtime.dev
       else:
         # For copy ops prioritize enqeueuing on the src device, so reverse the buffers.
-        for b in bufs[::-1]:
-          if (enqueue_dev:=cast(HCQCompiled, Device[b.device])).hw_copy_queue_t is not None: break
+        enqueue_dev = next(d for b in bufs[::-1] if (d := _as_hcq(b.device)) is not None and d.hw_copy_queue_t is not None)
 
       # set any fixedvars on the device
       self.device_vars[enqueue_dev] = merge_dicts([self.device_vars.get(enqueue_dev, {}), device_vars])
@@ -106,7 +112,7 @@ class HCQGraph(MultiGraphRunner):
         self.rdma_queues.setdefault(rdma_key, RDMACopyQueue(enqueue_dev.rdma_dev()))
       else:
         assert (enqueue_dev.hw_copy_queue_t is not None), "device must implement a copy queue"
-        queue_idx = self.devices.index(cast(HCQCompiled, Device[bufs[0].device])) % self.num_copy_queues
+        queue_idx = self.devices.index(enqueue_dev) % self.num_copy_queues
         enqueue_queue = self.copy_queues.setdefault((enqueue_dev, queue_idx),
           enqueue_dev.hw_copy_queue_t(queue_idx=queue_idx).wait(self.kick_signals[enqueue_dev.peer_group], self.kickoff_var))
 
@@ -202,7 +208,8 @@ class HCQGraph(MultiGraphRunner):
           if (replace_iidx:=uop_replace_j.get(bufid)) is not None: self.input_replace_map[enqueue_dev].add((replace_iidx, dev_idx))
           else: cast(HCQAllocator, enqueue_dev.allocator)._map(self.hcq_bufs[j][bufid])
         enqueue_queue.copy(self.hcq_bufs[j][0], self.hcq_bufs[j][1], dest.nbytes)
-        self.copy_to_devs[cast(HCQCompiled, Device[dest.device])].add(cast(HCQCompiled, Device[src.device]))
+        if (dd := _as_hcq(dest.device)) is not None and (sd := _as_hcq(src.device)) is not None:
+          self.copy_to_devs[dd].add(sd)
 
       # Encode finish profile timestamp (if needed).
       if PROFILE and j * 2 + 1 in self.prof_signal_is_used: enqueue_queue.timestamp(self.prof_signals[j * 2 + 1])
@@ -241,10 +248,12 @@ class HCQGraph(MultiGraphRunner):
 
     # Ensure device is ready for use in current context: the graph has initialized the device and it's safe to operate on it within this graph.
     # Only sync with same-peer-group devices; cross-peer-group sync is handled by RDMA.
-    sync_signals = [(self.signals[d], self.kickoff_var) for b in bufs
-      if (d:=cast(HCQCompiled, Device[cast(Buffer, b).device])) not in self.dev_access[enqueue_queue]
+    # Skip host NPY/PYTHON buffers — they have no peer_group / HCQ signals.
+    hcq_bufs = [d for b in bufs if (d := _as_hcq(cast(Buffer, b).device)) is not None]
+    sync_signals = [(self.signals[d], self.kickoff_var) for d in hcq_bufs
+      if d not in self.dev_access[enqueue_queue]
       and (d.peer_group == enqueue_dev.peer_group or rdma_qp is None)]
-    self.dev_access[enqueue_queue].update(cast(HCQCompiled, Device[cast(Buffer, b).device]) for b in bufs)
+    self.dev_access[enqueue_queue].update(hcq_bufs)
 
     # Remove self-dependency for compute and copy queues.
     # For compute, in case of NV, optimize when only 1 same-queue dependency exists, since NV chains 2+ executions in this case,

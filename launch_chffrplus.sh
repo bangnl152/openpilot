@@ -85,6 +85,10 @@ function launch {
   cd system/manager
   if [ ! -f $DIR/prebuilt ]; then
     ./build.py
+  elif [ "$DIR/cereal/services.h" -nt "$DIR/system/loggerd/loggerd" ]; then
+    # prebuilt trees still need loggerd when a new cereal service is added
+    echo "rebuilding loggerd (services.h newer than binary)"
+    (cd "$DIR" && scons -j4 system/loggerd/loggerd) || echo "loggerd rebuild failed"
   fi
   ./manager.py
 

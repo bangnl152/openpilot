@@ -41,6 +41,7 @@ sys.modules[__name__] = _mod
 # → VinFastReengage turns it off; the car then waits for Resume at every stop.
 from pathlib import Path as _Path
 
+from opendbc.car.vinfast import steer_torque
 from opendbc.car.vinfast.reengage import LEAD_CLASS_CLOSING, LEAD_CLASS_CRITICAL, VinFastReengage
 
 # VF6 / VF7 Plus / VF8 Plus share the FCAM InfoCAN leads and the hybrid ACC path.
@@ -172,8 +173,26 @@ class CarController:
     self._leave_far_drel = LEAVE_FAR_DREL_M.get(fingerprint)
     self._creep_stop_latches = fingerprint in CREEP_STOP_LATCH_FINGERPRINTS
     self._stop_follow = fingerprint in STOP_FOLLOW_FINGERPRINTS
+    self._adaptive_torque = True
+
+  def _update_adaptive_torque(self, CC, CC_SP, CS):
+    try:
+      out = getattr(CS, "out", CS)
+      plan_accel, lane_change = steer_torque.hint_from_params(getattr(CC_SP, "params", None))
+      steer_torque.ADAPTIVE_TORQUE.update(
+        lat_active=bool(getattr(CC, "latActive", False)),
+        cmd_deg=float(CC.actuators.steeringAngleDeg),
+        actual_deg=float(out.steeringAngleDeg),
+        plan_accel=plan_accel,
+        lane_change=lane_change,
+        steering_pressed=bool(out.steeringPressed),
+      )
+    except (TypeError, ValueError, AttributeError):
+      steer_torque.ADAPTIVE_TORQUE.boost = 0.0
 
   def update(self, CC, CC_SP, CS, now_nanos):
+    if self._adaptive_torque:
+      self._update_adaptive_torque(CC, CC_SP, CS)
     self._reengage_enabled_check += 1
     if self._reengage_enabled_check >= 50:
       self._reengage_enabled_check = 0
