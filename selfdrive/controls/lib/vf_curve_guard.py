@@ -44,8 +44,13 @@ Model frame: y is positive to the right, and a positive curvature turns right
 (the same convention lane_centering.py uses), so moving the path by dy at
 lookahead L takes 2 * dy / L**2 of curvature.
 
-/data/params/d/VfCurveGuard = 0 turns it off; missing stays on.
+/data/qmpilot/VfCurveGuard = 0 turns it off; missing stays on. The switch is
+"VinFast - Curve guard" on the vehicle settings page, next to VN follow. It is
+not kept in /data/params/d: manager deletes unknown keys there on every start,
+so a 0 written there only lasted until the next drive. That old file is still
+read as a last fallback.
 """
+import os
 from pathlib import Path
 
 import numpy as np
@@ -90,7 +95,11 @@ ROOM_RATE_DOWN = 2.0      # 1/s
 ROOM_RATE_UP = 1.0        # 1/s
 UNSEEN_WIDTH = 3.0        # m: a lane narrower than DEFAULT_WIDTH, to be safe, when the push side's line is not seen
 
-PARAM_PATH = Path("/data/params/d/VfCurveGuard")
+PARAM = "VfCurveGuard"
+# /data/qmpilot is writable and survives manager start, like VinFastVnFollow.
+STORE_DIRS = (Path("/data/qmpilot"), Path("/persist/qmpilot"))
+LEGACY_PATH = Path("/data/params/d") / PARAM
+PARAM_PATH = None         # None: STORE_DIRS, then LEGACY_PATH
 PARAM_CHECK_FRAMES = 100
 
 
@@ -102,11 +111,42 @@ def curve_offset_fade(curvature: float) -> float:
   return float(np.clip((OFFSET_FADE_END - k) / (OFFSET_FADE_END - OFFSET_FADE_START), 0.0, 1.0))
 
 
-def _read_enabled(path: Path = PARAM_PATH) -> bool:
-  try:
-    return path.read_text(encoding="utf-8").strip().lower() not in ("0", "false")
-  except OSError:
-    return True
+def _paths(path=None) -> list[Path]:
+  if path is not None:
+    return [Path(path)]
+  return [d / PARAM for d in STORE_DIRS] + [LEGACY_PATH]
+
+
+def _read_enabled(path=PARAM_PATH) -> bool:
+  """Default on. The first readable 0/1 wins."""
+  for p in _paths(path):
+    try:
+      text = p.read_text(encoding="utf-8").strip().lower()
+    except OSError:
+      continue
+    if text in ("0", "false"):
+      return False
+    if text in ("1", "true"):
+      return True
+  return True
+
+
+def curve_guard_enabled(path=PARAM_PATH) -> bool:
+  return _read_enabled(path)
+
+
+def set_curve_guard(on: bool, path=PARAM_PATH) -> None:
+  """Store the switch; controlsd picks it up within PARAM_CHECK_FRAMES."""
+  text = "1" if on else "0"
+  targets = [Path(path)] if path is not None else [d / PARAM for d in STORE_DIRS]
+  for dest in targets:
+    try:
+      dest.parent.mkdir(parents=True, exist_ok=True)
+      tmp = dest.with_name(dest.name + ".tmp")
+      tmp.write_text(text, encoding="utf-8")
+      os.replace(tmp, dest)
+    except OSError:
+      pass
 
 
 def _line(lines, i):
@@ -125,7 +165,7 @@ def _at(line, x):
 
 
 class CurveGuard:
-  def __init__(self, param_path: Path = PARAM_PATH):
+  def __init__(self, param_path=PARAM_PATH):
     self.param_path = param_path
     self.enabled = _read_enabled(param_path)
     self._check = 0
