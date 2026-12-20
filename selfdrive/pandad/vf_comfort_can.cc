@@ -31,13 +31,13 @@ struct Rule {
 //  0x405 (front, rows 1-2), 19/12/2026: b1 fan = 0x30 + level 1..6, idle 0x37      -> status 0x300 b1 >> 4
 //  0x220 (row 3), 19-20/12/2026:        b1 fan = 0x10 + level 0..6 (0 = off), idle 0x17 -> status 0x310 b1 >> 4
 //                                       b3 temperature = °C * 2, idle 0xFF            -> status 0x310 b5
-// Temperature range 16-30 °C is provisional (seen 25-28 °C): check the screen's limits before relying on it.
+// Temperature 16-32 °C: the screen's limits (user, 20/12/2026).
 const Rule kRules[] = {
   {0x405, 6, {0x30, 0x00, 0x07, 0xFF, 0xFF, 0x3F}, 0b111101,
    {{1, 0x37, 0x31, 0x36, Field::Fan, "quạt hàng 1-2"}}, 1},
   {0x220, 6, {0x00, 0x00, 0xE7, 0x00, 0xFF, 0x3F}, 0b110101,
    {{1, 0x17, 0x10, 0x16, Field::Fan, "quạt hàng 3"},
-    {3, 0xFF, 0x20, 0x3C, Field::Temp, "nhiệt độ hàng 3"}}, 2},
+    {3, 0xFF, 0x20, 0x40, Field::Temp, "nhiệt độ hàng 3"}}, 2},
 };
 
 const Rule *rule_for(uint32_t addr) {
