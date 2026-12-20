@@ -294,6 +294,20 @@ class Tici(HardwareBase):
     except Exception:
       return 0
 
+  def _restore_big_cluster_freq(self) -> None:
+    path = '/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq'
+    try:
+      with open(path) as f:
+        current = int(f.read().strip())
+    except (OSError, ValueError):
+      text = sudo_read(path)
+      try:
+        current = int(text)
+      except ValueError:
+        return
+    if current < 2649600:
+      sudo_write('2649600', path)
+
   def set_power_save(self, powersave_enabled):
     # amplifier, 100mW at idle
     if self.amplifier is not None:
@@ -313,6 +327,13 @@ class Tici(HardwareBase):
         continue
       gov = 'ondemand' if powersave_enabled else 'performance'
       sudo_write(gov, f'/sys/devices/system/cpu/cpufreq/policy{n}/scaling_governor')
+
+    # carrot comma.sh caps the big cluster at 1.69 GHz after boot. hardwared
+    # calls this at start and whenever the car leaves power save, so the
+    # control cores return to the 2.65 GHz step. A cluster already at or
+    # above that step is left alone.
+    if not powersave_enabled:
+      self._restore_big_cluster_freq()
 
     # *** IRQ config ***
 

@@ -83,6 +83,11 @@ function launch {
     agnos_init
   fi
 
+  # Chestnut USB: keep the hub awake, flash matching firmware, recover USB 3.
+  if [ -f /AGNOS ]; then
+    sudo -n env PYTHONPATH="$DIR:/data/pydeps" /usr/local/venv/bin/python -u "$DIR/system/hardware/chestnut/usb_boot.py" || true
+  fi
+
   # write tmux scrollback to a file
   tmux capture-pane -pq -S-1000 > /tmp/launch_log
 

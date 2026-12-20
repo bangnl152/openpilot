@@ -1,3 +1,9 @@
+qmpilot 2026.12.20-01 (2026-12-20)
+========================
+* C4 trả xung CPU cụm lớn về 2.65 GHz khi carrot đã hạ trần lúc boot.
+* Khi big model trả lái, small model native được reset cả hai buffer trạng thái.
+* Chestnut: giữ hub USB thức, tự flash firmware aa25d202 lúc boot, và phục hồi USB 3 nếu bị khóa USB 2.
+
 qmpilot 2026.12.19-05 (2026-12-19)
 ========================
 * Radar VF8/VF9: hết đóng băng tốc độ lead khi Doppler nhảy, và chặn spike aLeadK khi vision cùng bám lead.

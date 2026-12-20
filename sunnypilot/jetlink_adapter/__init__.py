@@ -151,6 +151,26 @@ def adapter_class():
       # republishes it. MADS counts with its lateral paused: it steers again on its own
       return bool(sm['carControl'].enabled or sm['carControlSP'].mads.enabled)
 
+    def small_reset(self, small):
+      # Native modeld_v2 swaps each recurrent state with its output buffer every
+      # frame. jetlink's prepare_reset snapshots the tensors then in input_queues,
+      # so about half of the hand-backs clear the idle buffer and the small model
+      # resumes on the history from when the large model took over. Capture both
+      # sides of every pair, plus prev_desire. Other shapes stay with jetlink.
+      pairs = getattr(small, '_state_pairs', None)
+      outputs = getattr(small, '_native_outputs', None)
+      queues = getattr(small, 'input_queues', None)
+      if not pairs or outputs is None or queues is None:
+        return None
+      held = []
+      for name, next_name in pairs.items():
+        if name not in queues or next_name not in outputs:
+          return None
+        held.append(queues[name])
+        held.append(outputs[next_name])
+      from jetlink.openpilot.warp import reset_queues
+      return reset_queues(held, (), getattr(small, 'prev_desire', None))
+
     def in_control(self) -> bool:
       # Stock's, over cereal at the top level (qmpilot has no openpilot.cereal):
       # a poll that never waits; late, invalid or failing counts as in control
