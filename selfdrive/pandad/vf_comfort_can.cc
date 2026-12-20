@@ -33,15 +33,17 @@ struct Rule {
 //    b1 low nibble  = fan level 1..6, idle 7 (19/12/2026)                  -> status 0x300 b1 >> 4
 //    b1 high nibble = air intake 0 inside, 1 outside, 2 auto, idle 3 (20/12) -> status 0x300 b2 >> 6
 //    b3             = driver temperature °C * 2, idle 0xFF (20/12)      -> status 0x300 b5
-//                     (16-32 °C as row 3; b4 is likely the passenger's, not checked yet: kept fixed 0xFF)
+//    b4             = passenger temperature °C * 2, idle 0xFF (20/12)   -> status 0x300 b6
+//                     (16-32 °C as row 3)
 //  0x220 (row 3):
 //    b1 low nibble  = fan level 0..6 (0 = off), idle 7, high nibble always 1 (19-20/12) -> status 0x310 b1 >> 4
 //    b3             = temperature °C * 2, 16-32 °C (screen limits), idle 0xFF (20/12)  -> status 0x310 b5
 const Rule kRules[] = {
-  {0x405, 6, {0x30, 0x00, 0x07, 0x00, 0xFF, 0x3F}, 0b110101,
+  {0x405, 6, {0x30, 0x00, 0x07, 0x00, 0x00, 0x3F}, 0b100101,
    {{1, 0, 4, 7, 1, 6, Field::Fan, "quạt hàng 1-2"},
     {1, 4, 4, 3, 0, 2, Field::Intake, "lấy gió"},
-    {3, 0, 8, 0xFF, 0x20, 0x40, Field::Temp, "nhiệt độ bên lái"}}, 3},
+    {3, 0, 8, 0xFF, 0x20, 0x40, Field::Temp, "nhiệt độ bên lái"},
+    {4, 0, 8, 0xFF, 0x20, 0x40, Field::Temp, "nhiệt độ bên phụ"}}, 4},
   {0x220, 6, {0x00, 0x00, 0xE7, 0x00, 0xFF, 0x3F}, 0b110101,
    {{1, 0, 4, 7, 0, 6, Field::Fan, "quạt hàng 3"},
     {1, 4, 4, 1, 1, 1, Field::Fixed, "byte 1 nửa cao"},
