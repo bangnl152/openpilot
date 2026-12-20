@@ -8,6 +8,7 @@ from pathlib import Path
 
 from openpilot.common.params import Params
 from openpilot.selfdrive.car.vf_car_set_speed import car_set_speed_enabled, set_car_set_speed
+from openpilot.selfdrive.controls.lib.vf_stop_straight import set_stop_straight, stop_straight_enabled
 from openpilot.selfdrive.controls.lib.vn_follow import set_vn_follow, vn_follow_enabled
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.brands.base import BrandSettings
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -33,6 +34,12 @@ FOLLOW_TITLE = tr_noop("VinFast - VN follow distance")
 FOLLOW_DESC = tr_noop(
   "Above 60 km/h, keep at least the legal gap (35, 55, 70, or 100 m). "
   "Turn this off to use only the personality gap."
+)
+STOP_TITLE = tr_noop("VinFast - Straight wheel at stops")
+STOP_DESC = tr_noop(
+  "When the car brakes to a stop (a red light, behind another car) straighten the wheel and hold it straight. "
+  "Pulling away, the wheel stays within about 10 deg and turns slowly up to 20 km/h, unless the blinker is on. "
+  "Turn this off to let the model steer at stops."
 )
 
 
@@ -82,6 +89,13 @@ class VinFastSettings(BrandSettings):
       callback=set_vn_follow,
       enabled=lambda: not ui_state.engaged,
     )
+    self.stop_toggle = toggle_item_sp(
+      lambda: tr(STOP_TITLE),
+      description=lambda: tr(STOP_DESC),
+      initial_state=stop_straight_enabled(),
+      callback=set_stop_straight,
+      enabled=lambda: not ui_state.engaged,
+    )
     self.set_speed_toggle = toggle_item_sp(
       lambda: tr(SET_SPEED_TITLE),
       description=lambda: tr(SET_SPEED_DESC),
@@ -89,12 +103,14 @@ class VinFastSettings(BrandSettings):
       callback=set_car_set_speed,
       enabled=lambda: not ui_state.engaged,
     )
-    self.items = [self.reengage_toggle, self.follow_toggle, self.set_speed_toggle]
+    self.items = [self.reengage_toggle, self.follow_toggle, self.stop_toggle, self.set_speed_toggle]
 
   def update_settings(self):
     offroad = not ui_state.engaged
     self.reengage_toggle.action_item.set_enabled(offroad)
     self.follow_toggle.action_item.set_enabled(offroad)
     self.follow_toggle.action_item.set_state(vn_follow_enabled())
+    self.stop_toggle.action_item.set_enabled(offroad)
+    self.stop_toggle.action_item.set_state(stop_straight_enabled())
     self.set_speed_toggle.action_item.set_enabled(offroad)
     self.set_speed_toggle.action_item.set_state(car_set_speed_enabled())
