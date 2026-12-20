@@ -7,12 +7,13 @@ namespace vf_comfort {
 
 namespace {
 
-// One request carried by a message: a byte that sits on `idle` until the screen asks for something.
+// One request carried by a message: a bit field that sits on `idle` until the screen asks for something.
 struct Field {
   int byte;
+  uint8_t shift, bits;   // value = (dat[byte] >> shift) & ((1 << bits) - 1)
   uint8_t idle;
   uint8_t min, max;
-  enum Kind { Fan, Temp } kind;
+  enum Kind { Fan, Temp, Intake, Fixed } kind;  // Fixed: must stay on idle
   const char *name;
 };
 
@@ -21,24 +22,32 @@ struct Rule {
   uint8_t len;
   uint8_t fixed[8];      // expected byte where fixed_mask is set
   uint8_t fixed_mask;
-  Field fields[3];
+  Field fields[4];
   int n_fields;
 };
 
 // Decoded with can_watch.py and checked against the climate status messages (vf9-comma-tools
 // can-decode/README.md). Each request message is sent by the screen with every field on its idle value
 // except the one being changed: exactly one field may leave idle per frame.
-//  0x405 (front, rows 1-2), 19/12/2026: b1 fan = 0x30 + level 1..6, idle 0x37      -> status 0x300 b1 >> 4
-//  0x220 (row 3), 19-20/12/2026:        b1 fan = 0x10 + level 0..6 (0 = off), idle 0x17 -> status 0x310 b1 >> 4
-//                                       b3 temperature = °C * 2, idle 0xFF            -> status 0x310 b5
-// Temperature 16-32 °C: the screen's limits (user, 20/12/2026).
+//  0x405 (front, rows 1-2):
+//    b1 low nibble  = fan level 1..6, idle 7 (19/12/2026)                  -> status 0x300 b1 >> 4
+//    b1 high nibble = air intake 0 inside, 1 outside, 2 auto, idle 3 (20/12) -> status 0x300 b2 >> 6
+//  0x220 (row 3):
+//    b1 low nibble  = fan level 0..6 (0 = off), idle 7, high nibble always 1 (19-20/12) -> status 0x310 b1 >> 4
+//    b3             = temperature °C * 2, 16-32 °C (screen limits), idle 0xFF (20/12)  -> status 0x310 b5
 const Rule kRules[] = {
   {0x405, 6, {0x30, 0x00, 0x07, 0xFF, 0xFF, 0x3F}, 0b111101,
-   {{1, 0x37, 0x31, 0x36, Field::Fan, "quạt hàng 1-2"}}, 1},
+   {{1, 0, 4, 7, 1, 6, Field::Fan, "quạt hàng 1-2"},
+    {1, 4, 4, 3, 0, 2, Field::Intake, "lấy gió"}}, 2},
   {0x220, 6, {0x00, 0x00, 0xE7, 0x00, 0xFF, 0x3F}, 0b110101,
-   {{1, 0x17, 0x10, 0x16, Field::Fan, "quạt hàng 3"},
-    {3, 0xFF, 0x20, 0x40, Field::Temp, "nhiệt độ hàng 3"}}, 2},
+   {{1, 0, 4, 7, 0, 6, Field::Fan, "quạt hàng 3"},
+    {1, 4, 4, 1, 1, 1, Field::Fixed, "byte 1 nửa cao"},
+    {3, 0, 8, 0xFF, 0x20, 0x40, Field::Temp, "nhiệt độ hàng 3"}}, 3},
 };
+
+uint8_t field_value(const Field &fd, const std::vector<uint8_t> &dat) {
+  return (uint8_t)((dat[fd.byte] >> fd.shift) & ((1u << fd.bits) - 1u));
+}
 
 const Rule *rule_for(uint32_t addr) {
   for (const auto &r : kRules) {
@@ -77,8 +86,12 @@ bool validate(const Frame &f, std::string *why) {
   int requests = 0;
   for (int k = 0; k < r->n_fields; k++) {
     const Field &fd = r->fields[k];
-    const uint8_t v = f.dat[fd.byte];
+    const uint8_t v = field_value(fd, f.dat);
     if (v == fd.idle) continue;
+    if (fd.kind == Field::Fixed) {
+      std::snprintf(buf, sizeof(buf), "0x%X %s phải là %X, nhận %X", f.addr, fd.name, fd.idle, v);
+      return fail(buf);
+    }
     if (v < fd.min || v > fd.max) {
       std::snprintf(buf, sizeof(buf), "0x%X byte %d (%s) = %02X ngoài khoảng %02X..%02X", f.addr, fd.byte, fd.name, v,
                     fd.min, fd.max);
@@ -143,11 +156,13 @@ std::string describe(const Frame &f) {
   if (r == nullptr || f.dat.size() != r->len) return s;
   for (int k = 0; k < r->n_fields; k++) {
     const Field &fd = r->fields[k];
-    const uint8_t v = f.dat[fd.byte];
-    if (v == fd.idle) continue;
+    const uint8_t v = field_value(fd, f.dat);
+    if (v == fd.idle || fd.kind == Field::Fixed) continue;
     if (fd.kind == Field::Fan) {
-      const int level = v & 0x0F;
-      std::snprintf(buf, sizeof(buf), " (%s %s)", fd.name, level == 0 ? "tắt" : ("mức " + std::to_string(level)).c_str());
+      std::snprintf(buf, sizeof(buf), " (%s %s)", fd.name, v == 0 ? "tắt" : ("mức " + std::to_string(v)).c_str());
+    } else if (fd.kind == Field::Intake) {
+      static const char *kIntake[] = {"trong", "ngoài", "tự động"};
+      std::snprintf(buf, sizeof(buf), " (%s %s)", fd.name, v < 3 ? kIntake[v] : "?");
     } else {
       std::snprintf(buf, sizeof(buf), " (%s %.1f °C)", fd.name, v * 0.5);
     }
