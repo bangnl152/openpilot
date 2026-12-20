@@ -150,11 +150,21 @@ def set_curve_guard(on: bool, path=PARAM_PATH) -> None:
 
 
 def _line(lines, i):
+  """(x, y) of a line, cut where x stops going forward.
+
+  In a sharp bend the model's path (and lines) can curl back at the far end (x
+  falls past ~55-80 m: 000000e3 14:16:49-14:16:56 20/12, R ~60 m at 48 km/h).
+  Dropping the whole line there left the guard blind exactly in that bend; it
+  only needs the first ~16 m, so keep the part up to the first backward step."""
   x = np.asarray(lines[i].x, dtype=float)
   y = np.asarray(lines[i].y, dtype=float)
-  if x.size < 2 or x.size != y.size or not np.isfinite(x).all() or not np.isfinite(y).all() or np.any(np.diff(x) <= 0):
+  if x.size < 2 or x.size != y.size or not np.isfinite(x).all() or not np.isfinite(y).all():
     return None
-  return x, y
+  back = np.flatnonzero(np.diff(x) <= 0)
+  n = int(back[0]) + 1 if back.size else x.size
+  if n < 2:
+    return None
+  return x[:n], y[:n]
 
 
 def _at(line, x):
