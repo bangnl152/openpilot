@@ -7,22 +7,37 @@ namespace vf_comfort {
 
 namespace {
 
-struct Rule {
-  uint32_t addr;
-  uint8_t len;
-  uint8_t fixed[8];      // expected byte, checked where mask is set
-  uint8_t fixed_mask;    // bit i set: byte i must equal fixed[i]
-  int level_byte;        // the byte carrying the request
-  uint8_t level_min, level_max;
+// One request carried by a message: a byte that sits on `idle` until the screen asks for something.
+struct Field {
+  int byte;
+  uint8_t idle;
+  uint8_t min, max;
+  enum Kind { Fan, Temp } kind;
   const char *name;
 };
 
-// Decoded 19/12/2026 with can_watch.py and tried on the car (vf9-comma-tools can-decode/README.md).
-// 0x405: screen request, front fans (rows 1-2): byte 1 = 0x30 + level (1..6), 0x37 = no request.
-// 0x220: screen request, row 3 fan: byte 1 = 0x10 + level (0 = off .. 3), 0x17 = no request.
+struct Rule {
+  uint32_t addr;
+  uint8_t len;
+  uint8_t fixed[8];      // expected byte where fixed_mask is set
+  uint8_t fixed_mask;
+  Field fields[3];
+  int n_fields;
+};
+
+// Decoded with can_watch.py and checked against the climate status messages (vf9-comma-tools
+// can-decode/README.md). Each request message is sent by the screen with every field on its idle value
+// except the one being changed: exactly one field may leave idle per frame.
+//  0x405 (front, rows 1-2), 19/12/2026: b1 fan = 0x30 + level 1..6, idle 0x37      -> status 0x300 b1 >> 4
+//  0x220 (row 3), 19-20/12/2026:        b1 fan = 0x10 + level 0..6 (0 = off), idle 0x17 -> status 0x310 b1 >> 4
+//                                       b3 temperature = °C * 2, idle 0xFF            -> status 0x310 b5
+// Temperature range 16-30 °C is provisional (seen 25-28 °C): check the screen's limits before relying on it.
 const Rule kRules[] = {
-  {0x405, 6, {0x30, 0x00, 0x07, 0xFF, 0xFF, 0x3F}, 0b111101, 1, 0x31, 0x36, "quạt hàng 1-2"},
-  {0x220, 6, {0x00, 0x00, 0xE7, 0xFF, 0xFF, 0x3F}, 0b111101, 1, 0x10, 0x13, "quạt hàng 3"},
+  {0x405, 6, {0x30, 0x00, 0x07, 0xFF, 0xFF, 0x3F}, 0b111101,
+   {{1, 0x37, 0x31, 0x36, Field::Fan, "quạt hàng 1-2"}}, 1},
+  {0x220, 6, {0x00, 0x00, 0xE7, 0x00, 0xFF, 0x3F}, 0b110101,
+   {{1, 0x17, 0x10, 0x16, Field::Fan, "quạt hàng 3"},
+    {3, 0xFF, 0x20, 0x3C, Field::Temp, "nhiệt độ hàng 3"}}, 2},
 };
 
 const Rule *rule_for(uint32_t addr) {
@@ -43,32 +58,37 @@ int hexval(char c) {
 
 bool validate(const Frame &f, std::string *why) {
   const Rule *r = rule_for(f.addr);
-  char buf[96];
+  char buf[112];
+  auto fail = [&](const char *msg) { if (why) *why = msg; return false; };
   if (r == nullptr) {
     std::snprintf(buf, sizeof(buf), "0x%X không nằm trong danh sách cho phép", f.addr);
-    if (why) *why = buf;
-    return false;
+    return fail(buf);
   }
   if (f.dat.size() != r->len) {
     std::snprintf(buf, sizeof(buf), "0x%X phải dài %d byte, nhận %zu", f.addr, r->len, f.dat.size());
-    if (why) *why = buf;
-    return false;
+    return fail(buf);
   }
   for (int i = 0; i < r->len; i++) {
-    if ((r->fixed_mask >> i) & 1) {
-      if (f.dat[i] != r->fixed[i]) {
-        std::snprintf(buf, sizeof(buf), "0x%X byte %d phải là %02X, nhận %02X", f.addr, i, r->fixed[i], f.dat[i]);
-        if (why) *why = buf;
-        return false;
-      }
+    if (((r->fixed_mask >> i) & 1) && f.dat[i] != r->fixed[i]) {
+      std::snprintf(buf, sizeof(buf), "0x%X byte %d phải là %02X, nhận %02X", f.addr, i, r->fixed[i], f.dat[i]);
+      return fail(buf);
     }
   }
-  const uint8_t lvl = f.dat[r->level_byte];
-  if (lvl < r->level_min || lvl > r->level_max) {
-    std::snprintf(buf, sizeof(buf), "0x%X byte %d = %02X ngoài khoảng %02X..%02X", f.addr, r->level_byte, lvl,
-                  r->level_min, r->level_max);
-    if (why) *why = buf;
-    return false;
+  int requests = 0;
+  for (int k = 0; k < r->n_fields; k++) {
+    const Field &fd = r->fields[k];
+    const uint8_t v = f.dat[fd.byte];
+    if (v == fd.idle) continue;
+    if (v < fd.min || v > fd.max) {
+      std::snprintf(buf, sizeof(buf), "0x%X byte %d (%s) = %02X ngoài khoảng %02X..%02X", f.addr, fd.byte, fd.name, v,
+                    fd.min, fd.max);
+      return fail(buf);
+    }
+    requests++;
+  }
+  if (requests != 1) {
+    std::snprintf(buf, sizeof(buf), "0x%X phải có đúng 1 lệnh trong frame, có %d", f.addr, requests);
+    return fail(buf);
   }
   return true;
 }
@@ -119,10 +139,18 @@ std::string describe(const Frame &f) {
     std::snprintf(buf, sizeof(buf), " %02x", b);
     s += buf;
   }
-  if (const Rule *r = rule_for(f.addr); r != nullptr && f.dat.size() > (size_t)r->level_byte) {
-    const int base = r->level_min & 0xF0;
-    const int level = f.dat[r->level_byte] - base;
-    std::snprintf(buf, sizeof(buf), " (%s %s)", r->name, level == 0 ? "tắt" : ("mức " + std::to_string(level)).c_str());
+  const Rule *r = rule_for(f.addr);
+  if (r == nullptr || f.dat.size() != r->len) return s;
+  for (int k = 0; k < r->n_fields; k++) {
+    const Field &fd = r->fields[k];
+    const uint8_t v = f.dat[fd.byte];
+    if (v == fd.idle) continue;
+    if (fd.kind == Field::Fan) {
+      const int level = v & 0x0F;
+      std::snprintf(buf, sizeof(buf), " (%s %s)", fd.name, level == 0 ? "tắt" : ("mức " + std::to_string(level)).c_str());
+    } else {
+      std::snprintf(buf, sizeof(buf), " (%s %.1f °C)", fd.name, v * 0.5);
+    }
     s += buf;
   }
   return s;
