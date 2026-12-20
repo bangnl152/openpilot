@@ -1,0 +1,83 @@
+// g++ -std=c++17 -I. selfdrive/pandad/vf_comfort_can.cc selfdrive/pandad/tests/test_vf_comfort_can.cc -o /tmp/t && /tmp/t
+#include <cassert>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "selfdrive/pandad/vf_comfort_can.h"
+
+using namespace vf_comfort;
+
+static int failures = 0;
+#define CHECK(cond) do { if (!(cond)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
+
+static Frame F(uint32_t addr, std::vector<uint8_t> d) { Frame f; f.addr = addr; f.dat = d; return f; }
+
+int main() {
+  // --- whitelist ---
+  std::string why;
+  CHECK(validate(F(0x405, {0x30, 0x32, 0x07, 0xff, 0xff, 0x3f})));           // front fan 2 (sent on the car 19/12)
+  CHECK(validate(F(0x405, {0x30, 0x36, 0x07, 0xff, 0xff, 0x3f})));           // front fan 6
+  CHECK(validate(F(0x220, {0x00, 0x12, 0xe7, 0xff, 0xff, 0x3f})));           // row 3 fan 2
+  CHECK(validate(F(0x220, {0x00, 0x10, 0xe7, 0xff, 0xff, 0x3f})));           // row 3 off
+  CHECK(!validate(F(0x405, {0x30, 0x37, 0x07, 0xff, 0xff, 0x3f}), &why));    // 0x37 = "no request": refused
+  CHECK(!validate(F(0x405, {0x30, 0x39, 0x07, 0xff, 0xff, 0x3f}), &why));    // level 9
+  CHECK(!validate(F(0x220, {0x00, 0x14, 0xe7, 0xff, 0xff, 0x3f}), &why));    // row 3 level 4
+  CHECK(!validate(F(0x405, {0x31, 0x32, 0x07, 0xff, 0xff, 0x3f}), &why));    // fixed byte 0 changed
+  CHECK(!validate(F(0x405, {0x30, 0x32, 0x07, 0xff, 0xff}), &why));          // short
+  CHECK(!validate(F(0x300, {0x50, 0x34, 0xbf, 0xc5, 0x1f, 0x34, 0x34, 0xff}), &why));  // climate status: not a request
+  CHECK(!validate(F(0x3F7, {0, 0, 0, 0, 0, 0, 3, 0x21}), &why));             // OK button
+  std::printf("refused 0x3F7: %s\n", why.c_str());
+
+  // --- parsing the request file ---
+  Frame f;
+  CHECK(parse_request("405 303207ffff3f\n", &f) && f.addr == 0x405 && f.dat.size() == 6 && f.dat[1] == 0x32);
+  CHECK(parse_request("0x220 00 12 e7 ff ff 3f", &f) && f.addr == 0x220 && f.dat[1] == 0x12);
+  CHECK(!parse_request("", &f, &why));
+  CHECK(!parse_request("405 30320", &f, &why));       // odd hex
+  CHECK(!parse_request("405 zz", &f, &why));
+  CHECK(!parse_request("7DF 0201", &f, &why));        // diagnostics: refused
+  std::printf("describe: %s | %s\n", describe(F(0x405, {0x30, 0x32, 0x07, 0xff, 0xff, 0x3f})).c_str(),
+              describe(F(0x220, {0x00, 0x10, 0xe7, 0xff, 0xff, 0x3f})).c_str());
+
+  // --- sender state machine (100 Hz like pandad) ---
+  std::vector<std::string> trace;
+  uint8_t mode = kSilent;  // red panda onroad
+  uint8_t resting = kSilent;
+  int sends = 0;
+  double t = 0.0;
+  Io io;
+  io.set_safety_mode = [&](uint8_t m) { mode = m; trace.push_back("t=" + std::to_string(t).substr(0, 4) + " mode " + std::to_string(m)); };
+  io.resting_mode = [&]() { return resting; };
+  io.send = [&](const Frame &) { sends++; CHECK(mode == kAllOutput); trace.push_back("t=" + std::to_string(t).substr(0, 4) + " send"); };
+
+  Sender s;
+  CHECK(s.request(F(0x405, {0x30, 0x32, 0x07, 0xff, 0xff, 0x3f}), 0.0, &why));
+  CHECK(!s.request(F(0x220, {0x00, 0x12, 0xe7, 0xff, 0xff, 0x3f}), 0.0, &why));  // busy
+  double allout_since = -1, allout_total = 0;
+  for (int i = 0; i < 200; i++, t = i * 0.01) {
+    s.tick(t, io);
+    if (mode == kAllOutput && allout_since < 0) allout_since = t;
+    if (mode != kAllOutput && allout_since >= 0) { allout_total += t - allout_since; allout_since = -1; }
+  }
+  CHECK(sends == Sender::kRepeats);
+  CHECK(mode == kSilent);
+  CHECK(!s.active());
+  CHECK(allout_total > 0.45 && allout_total < 0.6);
+  for (auto &l : trace) std::printf("  %s\n", l.c_str());
+  std::printf("allOutput total: %.2f s\n", allout_total);
+
+  // too soon after the last request, then fine
+  CHECK(!s.request(F(0x220, {0x00, 0x12, 0xe7, 0xff, 0xff, 0x3f}), 0.5, &why));
+  std::printf("0.5 s later: %s\n", why.c_str());
+  CHECK(s.request(F(0x220, {0x00, 0x12, 0xe7, 0xff, 0xff, 0x3f}), 2.0, &why));
+
+  // car goes offroad meanwhile: it goes back to noOutput, not to the mode it had before
+  resting = kNoOutput;
+  for (int i = 200; i < 400; i++, t = i * 0.01) s.tick(t, io);
+  CHECK(mode == kNoOutput);
+  CHECK(sends == 2 * Sender::kRepeats);
+
+  std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
+  return failures ? 1 : 0;
+}
