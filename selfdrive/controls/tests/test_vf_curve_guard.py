@@ -54,6 +54,37 @@ def test_cutting_path_is_pushed_outward(tmp_path, k):
   assert abs(corr) <= G.MAX_CORRECTION + 1e-9
 
 
+def _curl_back(line, start=40):
+  """Make the far end of a line run backward in x, as the model's path does in a sharp bend."""
+  x = np.asarray(line.x, dtype=float).copy()
+  x[start:] = x[start] - np.arange(1, x.size - start + 1) * 0.5
+  return SimpleNamespace(x=x, y=np.asarray(line.y, dtype=float))
+
+
+@pytest.mark.parametrize("k", [-0.016, 0.016])
+def test_sharp_bend_with_path_curling_back_is_still_guarded(tmp_path, k):
+  # 000000e3 14:16:51-14:16:56 20/12: R ~60 m, the model's path x fell past ~55 m and the
+  # guard dropped the whole path, so it did nothing while the body was 0.67 m over the inside line
+  inside = -1.0 if k < 0 else 1.0
+  m = _model(k, inside * 1.0)
+  m.position = _curl_back(m.position)
+  m.laneLines = [_curl_back(line) for line in m.laneLines]
+  g = _guard(tmp_path)
+  out = _settle(g, k, m)
+  assert g.active
+  assert (out - k) * inside < 0 and abs(out) < abs(k)
+  ref = _guard(tmp_path)
+  assert out == pytest.approx(_settle(ref, k, _model(k, inside * 1.0)), abs=1e-6), "same as with a clean path"
+
+
+def test_line_cut_at_the_first_backward_step():
+  line = SimpleNamespace(x=[0.0, 5.0, 10.0, 9.0, 20.0], y=[0.0, 1.0, 2.0, 3.0, 4.0])
+  x, y = G._line([line], 0)
+  assert list(x) == [0.0, 5.0, 10.0] and list(y) == [0.0, 1.0, 2.0]
+  assert G._line([SimpleNamespace(x=[0.0, 0.0, 1.0], y=[0.0, 0.0, 0.0])], 0) is None
+  assert G._at((np.array([0.0, 5.0, 10.0]), np.array([0.0, 1.0, 2.0])), 16.0) is None, "too short for the lookahead: unknown"
+
+
 def test_centred_path_is_left_alone(tmp_path):
   g = _guard(tmp_path)
   k = -0.012
