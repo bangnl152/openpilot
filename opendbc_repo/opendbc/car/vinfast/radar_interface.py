@@ -7,8 +7,8 @@ from pathlib import Path
 _IMPL_STEM = "radar_interface_impl"
 # bang-vf9-c4: switch "VinFast - New radar" (/data/qmpilot/VfRadarNew, missing = on).
 # On: the radar .so next to this file (qmpilot cf31e43). Off: the previous pair in
-# radar_prev/. radard and card read it when they start (each time the car turns on),
-# and the switch is locked while onroad, so both processes always load the same pair.
+# radar_prev/. radard and card read it when they start (each time the car turns on), so a
+# change while driving waits for the next start. Changes are locked while engaged.
 # VF_RADAR_NEW=0/1 in the environment overrides the file (tests, replays).
 import os as _os
 
