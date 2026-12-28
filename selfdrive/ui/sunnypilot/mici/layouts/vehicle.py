@@ -136,7 +136,7 @@ class VehicleLayoutMici(NavScroller):
     self._set_speed_toggle.set_enabled(lambda: not ui_state.engaged)
 
     self._radar_toggle = BigToggle(tr("new radar"), initial_state=radar_new_enabled(), toggle_callback=set_radar_new)
-    self._radar_toggle.set_enabled(lambda: not ui_state.started)
+    self._radar_toggle.set_enabled(lambda: not ui_state.engaged)
 
     self._cpu_toggle = BigToggle(tr("cpu freq guard"), initial_state=cpu_freq_guard_enabled(), toggle_callback=set_cpu_freq_guard)
     self._cpu_toggle.set_enabled(lambda: not ui_state.engaged)
