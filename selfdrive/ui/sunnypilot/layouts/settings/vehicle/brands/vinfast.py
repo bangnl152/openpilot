@@ -47,7 +47,7 @@ CURVE_DESC = tr_noop(
 TORQUE_TITLE = tr_noop("VinFast - Adaptive torque")
 TORQUE_DESC = tr_noop(
   "In a bend the model holds, raise the steering torque factor (up to 0.8 on VF8/VF9) so the wheel keeps up. "
-  "Drops at once when you hold the wheel, and lets go with the blinker or a lane change. Off by default."
+  "Drops at once when you hold the wheel, and lets go with the blinker or a lane change. On by default."
 )
 CPU_TITLE = tr_noop("CPU frequency guard")
 CPU_DESC = tr_noop(
