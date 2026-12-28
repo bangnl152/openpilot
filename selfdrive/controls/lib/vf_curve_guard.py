@@ -95,6 +95,13 @@ ROOM_RATE_DOWN = 2.0      # 1/s
 ROOM_RATE_UP = 1.0        # 1/s
 UNSEEN_WIDTH = 3.0        # m: a lane narrower than DEFAULT_WIDTH, to be safe, when the push side's line is not seen
 
+# leaving a bend (000000e3 14:16:56-14:17:00 20/12): the lines jumped as the lane was picked up again,
+# room fell 1 -> 0 in ~1 s and the 0.8 m/s^2 push went with it (2 m/s^3, past JERK_DOWN), then 1.5 s
+# later the guard pushed the other way (+0.36 m/s^2): one swing back and forth the driver feels.
+ROOM_JERK = 1.0           # m/s^3: the most room may take the push off per second (it cut at ~2)
+REVERSE_HOLD_S = 2.0      # s the push must have been gone before it may push the other way
+QUIET_ACCEL = 0.02        # m/s^2: below this the push counts as gone
+
 PARAM = "VfCurveGuard"
 # /data/qmpilot is writable and survives manager start, like VinFastVnFollow.
 STORE_DIRS = (Path("/data/qmpilot"), Path("/persist/qmpilot"))
@@ -185,6 +192,9 @@ class CurveGuard:
     self.active = False
     self._held = 0.0
     self.room = 1.0         # share of the correction the room on the push side allows
+    self.applied = 0.0      # 1/m actually added (correction x room, rate limited)
+    self._last_sign = 0.0   # side of the last push
+    self._quiet = REVERSE_HOLD_S  # s since the push was last felt
 
   def reset(self) -> None:
     self.correction = 0.0
@@ -193,6 +203,9 @@ class CurveGuard:
     self.active = False
     self._held = 0.0
     self.room = 1.0
+    self.applied = 0.0      # 1/m actually added (correction x room, rate limited)
+    self._last_sign = 0.0
+    self._quiet = REVERSE_HOLD_S
 
   @staticmethod
   def _room(model_v2, push_right: bool) -> float:
@@ -339,6 +352,8 @@ class CurveGuard:
     else:
       self._held = 0.0
       self.raw_target = raw
+    if self.raw_target * self._last_sign < 0.0 and self._quiet < REVERSE_HOLD_S:
+      self.raw_target = 0.0               # just let go one way: do not swing straight back the other
     self.target += (self.raw_target - self.target) * min(1.0, dt / TARGET_TAU)
     self.active = self.raw_target != 0.0
 
@@ -351,4 +366,15 @@ class CurveGuard:
     room = self._room(model_v2, self.correction > 0.0) if self.correction != 0.0 else 1.0
     rate = ROOM_RATE_DOWN if room < self.room else ROOM_RATE_UP
     self.room += float(np.clip(room - self.room, -rate * dt, rate * dt))
-    return model_curvature + self.correction * self.room
+
+    # what reaches the wheel: room may cut the push faster than JERK_DOWN, but not past ROOM_JERK
+    want = self.correction * self.room
+    growing = abs(want) > abs(self.applied) and want * self.applied >= 0.0
+    step = (JERK_UP if growing else ROOM_JERK) / v ** 2 * dt
+    self.applied += float(np.clip(want - self.applied, -step, step))
+    if abs(self.applied) * v ** 2 > QUIET_ACCEL:
+      self._last_sign = float(np.sign(self.applied))
+      self._quiet = 0.0
+    else:
+      self._quiet += dt
+    return model_curvature + self.applied
