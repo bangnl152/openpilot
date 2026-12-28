@@ -1,4 +1,5 @@
 import configparser
+import glob
 import json
 import os
 import socket
@@ -294,6 +295,46 @@ class Tici(HardwareBase):
     except Exception:
       return 0
 
+  def _restore_big_cluster_freq(self) -> None:
+    """qmpilot cf31e43: put the big cluster's cap back to its top step when leaving power save.
+
+    bang-vf9-c4: same rules as vf9-comma-tools cpufreq-guard/guard.sh, so the two never
+    disagree: off with the "CPU frequency guard" switch (/data/qmpilot/CpuFreqGuard = 0),
+    and left alone while a CPU/GPU thermal zone is at 80 C or more (real heat).
+    """
+    from openpilot.common.vf_switch import cpu_freq_guard_enabled
+    if not cpu_freq_guard_enabled():
+      return
+    policy = '/sys/devices/system/cpu/cpufreq/policy4'
+    try:
+      with open(f'{policy}/scaling_max_freq') as f:
+        current = int(f.read().strip())
+    except (OSError, ValueError):
+      try:
+        current = int(sudo_read(f'{policy}/scaling_max_freq'))
+      except ValueError:
+        return
+    top = 2649600
+    try:
+      with open(f'{policy}/scaling_available_frequencies') as f:
+        top = max(int(v) for v in f.read().split())
+    except (OSError, ValueError):
+      pass
+    if current >= top:
+      return
+    for zone in glob.glob('/sys/class/thermal/thermal_zone*'):
+      try:
+        with open(f'{zone}/type') as f:
+          kind = f.read().strip()
+        if not kind.startswith(('cpu', 'gpu', 'kryo', 'cpuss')):
+          continue
+        with open(f'{zone}/temp') as f:
+          if int(f.read().strip()) >= 80000:
+            return
+      except (OSError, ValueError):
+        continue
+    sudo_write(str(top), f'{policy}/scaling_max_freq')
+
   def set_power_save(self, powersave_enabled):
     # amplifier, 100mW at idle
     if self.amplifier is not None:
@@ -313,6 +354,12 @@ class Tici(HardwareBase):
         continue
       gov = 'ondemand' if powersave_enabled else 'performance'
       sudo_write(gov, f'/sys/devices/system/cpu/cpufreq/policy{n}/scaling_governor')
+
+    # carrot comma.sh caps the big cluster at 1.69 GHz after boot (qmpilot cf31e43).
+    # hardwared calls this at start and whenever the car leaves power save, so the
+    # control cores return to the top step. cpufreq-guard still covers later caps.
+    if not powersave_enabled:
+      self._restore_big_cluster_freq()
 
     # *** IRQ config ***
 
