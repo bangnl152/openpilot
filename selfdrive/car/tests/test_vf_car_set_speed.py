@@ -15,8 +15,9 @@ def test_only_vf8_and_vf9(tmp_path):
   assert not choice.applies_to("VINFAST_VF7")
 
 
-def test_missing_choice_is_off(tmp_path):
-  assert choice.car_set_speed_enabled(tmp_path / "missing") is False
+def test_missing_choice_is_on(tmp_path):
+  # qmpilot cf31e43: VF8/VF9 follow the car set speed unless switched off
+  assert choice.car_set_speed_enabled(tmp_path / "missing") is True
 
 
 def test_vf8_follows_the_car_when_the_switch_is_on(tmp_path, monkeypatch):

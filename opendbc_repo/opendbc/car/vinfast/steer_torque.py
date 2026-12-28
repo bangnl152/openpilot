@@ -78,10 +78,11 @@ RATE_UP = 0.5
 RATE_DOWN = 0.3
 RATE_DOWN_LANE_CHANGE = 0.8
 
-# bang-vf9-c4: OFF unless /data/qmpilot/VinFastAdaptiveTorque is 1 (the switch
-# "VinFast - Adaptive torque" next to curve guard). Not /data/params/d: manager
-# deletes unknown keys there on every start. Off, the factor is the angle curve
-# above, unchanged, and controlsd sends no plan hints.
+# bang-vf9-c4: ON unless /data/qmpilot/VinFastAdaptiveTorque is 0 (the switch
+# "VinFast - Adaptive torque" next to curve guard), as qmpilot cf31e43 (missing
+# means on). Not /data/params/d: manager deletes unknown keys there on every
+# start. Off, the factor is the angle curve above, unchanged, and controlsd
+# sends no plan hints.
 PARAM = "VinFastAdaptiveTorque"
 STORE_DIRS = (Path("/data/qmpilot"), Path("/persist/qmpilot"))
 PARAM_PATH = None         # None: STORE_DIRS
@@ -104,7 +105,7 @@ def _paths(path=None) -> list[Path]:
 
 
 def _read_enabled(path=PARAM_PATH) -> bool:
-  """Default OFF. The first readable 0/1 wins."""
+  """Default ON. The first readable 0/1 wins."""
   for p in _paths(path):
     try:
       text = p.read_text(encoding="utf-8").strip().lower()
@@ -114,7 +115,7 @@ def _read_enabled(path=PARAM_PATH) -> bool:
       return True
     if text in ("0", "false"):
       return False
-  return False
+  return True
 
 
 def adaptive_torque_enabled(path=PARAM_PATH) -> bool:

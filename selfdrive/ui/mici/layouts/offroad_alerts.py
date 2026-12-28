@@ -269,7 +269,7 @@ class MiciOffroadAlerts(Scroller):
           parts = new_desc.split(" / ")
           if len(parts) > 3:
             version, date = parts[0], parts[3]
-            version_string = f"\nsunnypilot {version}, {date}\n"
+            version_string = f"\nqmpilot {version}, {date}\n"
 
         update_alert_data.text = tr("Update available {}. Click to update. Read the release notes at blog.comma.ai.").replace("{}", version_string)
         update_alert_data.visible = True

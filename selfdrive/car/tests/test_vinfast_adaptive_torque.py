@@ -1,4 +1,5 @@
-"""VinFast adaptive torque (qmpilot 1de272e) on bang-vf9-c4: OFF unless /data/qmpilot/VinFastAdaptiveTorque is 1.
+"""VinFast adaptive torque (qmpilot 1de272e) on bang-vf9-c4: ON unless /data/qmpilot/VinFastAdaptiveTorque is 0
+(qmpilot cf31e43: missing means on).
 
 Off, ADAS_EPS_LATE_CON (0x37A) Torq_Fact_Req must be the plain angle curve, 0.5 -> 0.8 at 100 deg on
 VF8/VF9, whatever hints controlsd sends. The CAN tests run the packaged carcontroller / vinfastcan .so
@@ -40,10 +41,11 @@ def _switch(on: bool):
 
 # --- the switch ---------------------------------------------------------------
 
-def test_missing_file_is_off(store):
+def test_missing_file_is_on(store):
+  # qmpilot cf31e43: missing means on; the switch still turns it off
   assert not store.exists()
-  assert not st.adaptive_torque_enabled()
-  assert not st.AdaptiveTorque().enabled
+  assert st.adaptive_torque_enabled()
+  assert st.AdaptiveTorque().enabled
 
 
 def test_switch_round_trip(store):
@@ -52,10 +54,11 @@ def test_switch_round_trip(store):
   st.set_adaptive_torque(False)
   assert store.read_text() == "0" and not st.adaptive_torque_enabled()
   store.write_text("garbage")
-  assert not st.adaptive_torque_enabled()
+  assert st.adaptive_torque_enabled()                                 # unreadable: the default, on
 
 
 def test_switch_is_reread_while_running(store):
+  st.set_adaptive_torque(False)
   at = st.AdaptiveTorque()
   assert not at.enabled
   st.set_adaptive_torque(True)
@@ -76,6 +79,7 @@ def _run(at, n, **kw):
 
 
 def test_off_never_boosts(store):
+  st.set_adaptive_torque(False)
   at = st.AdaptiveTorque()
   assert _run(at, 500, cmd_deg=30.0, actual_deg=10.0, plan_accel=3.0) == 0.0
   assert at.boost == 0.0 and at.err_f == 0.0
@@ -193,6 +197,7 @@ ANGLES = [0.0, 2.0, -5.0, 10.0, -18.0, 25.0, 30.0, -45.0, 64.5, -83.2, 100.0, 14
 
 @pytest.mark.parametrize("hint", [None, 0.0, 1.0, 3.0])
 def test_off_vf9_factor_is_the_plain_curve(store, hint):
+  _switch(False)
   _, ci = _build_ci("VINFAST_VF9")
   for _ in range(3):                      # a few passes: any boost state would build up
     for a in ANGLES:
@@ -203,6 +208,7 @@ def test_off_vf9_factor_is_the_plain_curve(store, hint):
 
 @pytest.mark.parametrize("fingerprint", ALL_VINFAST_FINGERPRINTS)
 def test_off_can_bytes_ignore_the_hints(store, fingerprint):
+  _switch(False)
   _, ci_a = _build_ci(fingerprint)
   _, ci_b = _build_ci(fingerprint)
   for a in ANGLES:
