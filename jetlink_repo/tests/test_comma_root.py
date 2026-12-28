@@ -330,6 +330,26 @@ def test_wifi_tune_replaces_an_older_rto(tmp_path):
   assert ip_calls(tmp_path)[-1] == '-4 route replace 172.20.10.1/32 dev wlan0 rto_min 60ms quickack 1'
 
 
+@pytest.mark.parametrize('dev', ['eth0', 'enP8p1s0', 'enx00e04c680001'])
+def test_wifi_tune_gives_a_cable_a_shorter_rto(tmp_path, dev):
+  # a Jetson on the LAN cable: one lost segment stalled a frame 90-183 ms at 60 ms (route 000000fd, 24/12)
+  ip = fake_ip(tmp_path, f'10.42.0.2 dev {dev} src 10.42.0.1 uid 0')
+  assert run_script(tmp_path, 'wifi', 'tune', '10.42.0.2', ip=ip).returncode == 0
+  assert ip_calls(tmp_path)[-1] == f'-4 route replace 10.42.0.2/32 dev {dev} rto_min 20ms quickack 1'
+
+
+def test_wifi_tune_moves_a_cable_off_the_wifi_rto(tmp_path):
+  ip = fake_ip(tmp_path, '10.42.0.2 dev eth0 src 10.42.0.1', shown='10.42.0.2 dev eth0 scope link rto_min lock 60ms quickack 1')
+  assert run_script(tmp_path, 'wifi', 'tune', '10.42.0.2', ip=ip).returncode == 0
+  assert ip_calls(tmp_path)[-1] == '-4 route replace 10.42.0.2/32 dev eth0 rto_min 20ms quickack 1'
+
+
+def test_wifi_tune_is_once_on_a_cable(tmp_path):
+  ip = fake_ip(tmp_path, '10.42.0.2 dev eth0 src 10.42.0.1', shown='10.42.0.2 dev eth0 scope link rto_min lock 20ms quickack 1')
+  assert run_script(tmp_path, 'wifi', 'tune', '10.42.0.2', ip=ip).returncode == 0
+  assert not any('replace' in call for call in ip_calls(tmp_path))
+
+
 @pytest.mark.parametrize('get', ['10.0.0.9 via 192.168.1.1 dev wlan0 src 192.168.1.20', 'local 192.168.1.20 dev lo src 192.168.1.20'])
 def test_wifi_tune_leaves_a_host_off_the_link_alone(tmp_path, get):
   ip = fake_ip(tmp_path, get)

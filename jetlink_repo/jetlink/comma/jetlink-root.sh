@@ -725,6 +725,15 @@ cmd_boot() {
 # tens of ms without losing them, and half of what a 30 ms RTO resent the
 # phone had already got (189 DSACKs for 401 resends, 20 of 27 RTOs undone)
 WIFI_RTO_MIN=${JETLINK_WIFI_RTO_MIN:-60ms}
+# A cable (eth*, en*: a Jetson or a phone on a USB hub) does not hold packets
+# back: its round trip is 1-3 ms (tcp_rtt_ms 1.3-2.7 on a VF9 with a Jetson,
+# 24/12/2026). There 60 ms turned one lost segment into a 90-183 ms send stall
+# (60 then 120 after backoff): a dropped camera frame and a TAKE CONTROL each
+# time (route 000000fd/000000ff: 7 in 16 minutes at 92-110 km/h, retrans 3-4 in
+# those 10 s and 0 otherwise), and at 182 ms three dropped frames, which handed
+# the large model back. 20 ms is still 8-15x the cable's round trip, and Linux
+# keeps RTO at srtt + 4 rttvar when that is larger
+LAN_RTO_MIN=${JETLINK_LAN_RTO_MIN:-20ms}
 IP=${JETLINK_IP:-ip}
 cmd_wifi() {
   [[ "${1:-}" == tune && $# -eq 2 ]] || usage
@@ -742,6 +751,8 @@ cmd_wifi() {
   [[ "$route" == *" via "* || "$route" == local* ]] && return 0
   dev=$(sed -n 's/.* dev \([^ ]*\).*/\1/p' <<<"$route")
   [[ -n "$dev" && "$dev" != lo ]] || return 0
+  local rto=$WIFI_RTO_MIN
+  [[ "$dev" == eth* || "$dev" == en* ]] && rto=$LAN_RTO_MIN
   # a frame is a burst of about 140 segments every 50 ms, and the 30-35 ms
   # between bursts outlasts an RTO of rto_min: Linux would shrink the window
   # back toward its first ten segments before every frame (RFC 2861). Global,
@@ -750,8 +761,8 @@ cmd_wifi() {
     sysctl_write net.ipv4.tcp_slow_start_after_idle 0 || true
   # set already, and to this rto_min (an older one is replaced)
   "$IP" -4 route show "$host/32" dev "$dev" 2>/dev/null |
-    grep -Eq "rto_min( lock)? $WIFI_RTO_MIN( |\$)" && return 0
-  if ! "$IP" -4 route replace "$host/32" dev "$dev" rto_min "$WIFI_RTO_MIN" quickack 1; then
+    grep -Eq "rto_min( lock)? $rto( |\$)" && return 0
+  if ! "$IP" -4 route replace "$host/32" dev "$dev" rto_min "$rto" quickack 1; then
     echo "jetlink: wifi tune: could not set the route to $host on $dev" >&2
     exit 1
   fi
