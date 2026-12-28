@@ -13,6 +13,7 @@ from openpilot.selfdrive.car.vf_car_set_speed import car_set_speed_enabled, set_
 from opendbc.car.vinfast.steer_torque import adaptive_torque_enabled, set_adaptive_torque
 from openpilot.selfdrive.controls.lib.vf_curve_guard import curve_guard_enabled, set_curve_guard
 from openpilot.selfdrive.controls.lib.vf_stop_straight import set_stop_straight, stop_straight_enabled
+from openpilot.selfdrive.controls.lib.vf_limo_start import limo_start_enabled, set_limo_start
 from openpilot.common.vf_switch import cpu_freq_guard_enabled, set_cpu_freq_guard
 from openpilot.selfdrive.ui.vf_quiet_blip import quiet_blip_enabled, set_quiet_blip
 from openpilot.selfdrive.controls.lib.vn_follow import set_vn_follow, vn_follow_enabled
@@ -127,6 +128,8 @@ class VehicleLayoutMici(NavScroller):
     self._curve_toggle.set_enabled(lambda: not ui_state.engaged)
     self._stop_toggle = BigToggle(tr("straight at stop"), initial_state=stop_straight_enabled(), toggle_callback=set_stop_straight)
     self._stop_toggle.set_enabled(lambda: not ui_state.engaged)
+    self._limo_start_toggle = BigToggle(tr("limo start"), initial_state=limo_start_enabled(), toggle_callback=set_limo_start)
+    self._limo_start_toggle.set_enabled(lambda: not ui_state.engaged)
     self._torque_toggle = BigToggle(tr("adaptive torque"), initial_state=adaptive_torque_enabled(), toggle_callback=set_adaptive_torque)
     self._torque_toggle.set_enabled(lambda: not ui_state.engaged)
     self._set_speed_toggle = BigToggle(tr("car set speed"), initial_state=car_set_speed_enabled(), toggle_callback=set_car_set_speed)
@@ -145,7 +148,8 @@ class VehicleLayoutMici(NavScroller):
     self._vinfast_btn.set_click_callback(lambda: gui_app.push_widget(self._picker))
 
     self._scroller.add_widgets([self._vinfast_btn, self._status_card, self._reengage_toggle, self._follow_toggle,
-                                self._curve_toggle, self._stop_toggle, self._quiet_toggle, self._torque_toggle, self._set_speed_toggle, self._cpu_toggle])
+                                self._curve_toggle, self._stop_toggle, self._limo_start_toggle, self._quiet_toggle,
+                                self._torque_toggle, self._set_speed_toggle, self._cpu_toggle])
 
   def show_event(self):
     super().show_event()
@@ -153,6 +157,7 @@ class VehicleLayoutMici(NavScroller):
     self._follow_toggle.set_checked(vn_follow_enabled())
     self._curve_toggle.set_checked(curve_guard_enabled())
     self._stop_toggle.set_checked(stop_straight_enabled())
+    self._limo_start_toggle.set_checked(limo_start_enabled())
     self._cpu_toggle.set_checked(cpu_freq_guard_enabled())
     self._quiet_toggle.set_checked(quiet_blip_enabled())
     self._torque_toggle.set_checked(adaptive_torque_enabled())

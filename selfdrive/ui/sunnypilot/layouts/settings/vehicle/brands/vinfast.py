@@ -11,6 +11,7 @@ from openpilot.selfdrive.car.vf_car_set_speed import car_set_speed_enabled, set_
 from opendbc.car.vinfast.steer_torque import adaptive_torque_enabled, set_adaptive_torque
 from openpilot.selfdrive.controls.lib.vf_curve_guard import curve_guard_enabled, set_curve_guard
 from openpilot.selfdrive.controls.lib.vf_stop_straight import set_stop_straight, stop_straight_enabled
+from openpilot.selfdrive.controls.lib.vf_limo_start import limo_start_enabled, set_limo_start
 from openpilot.common.vf_switch import cpu_freq_guard_enabled, set_cpu_freq_guard
 from openpilot.selfdrive.ui.vf_quiet_blip import quiet_blip_enabled, set_quiet_blip
 from openpilot.selfdrive.controls.lib.vn_follow import set_vn_follow, vn_follow_enabled
@@ -64,6 +65,13 @@ STOP_DESC = tr_noop(
   "When the car brakes to a stop (a red light, behind another car) straighten the wheel and hold it straight. "
   "Pulling away, the wheel stays within about 10 deg and turns slowly up to 20 km/h, unless the blinker is on. "
   "Turn this off to let the model steer at stops."
+)
+
+LIMO_START_TITLE = tr_noop("VinFast - Limo start")
+LIMO_START_DESC = tr_noop(
+  "Pull away from a stop gently, like Creep mode: the brake eases off, the car creeps for a moment, then the "
+  "throttle comes on smoothly. Behind a car that is still pulling away it coasts instead of braking again. "
+  "On a hill the car's own hold stays until it goes. Off by default."
 )
 
 
@@ -127,6 +135,13 @@ class VinFastSettings(BrandSettings):
       callback=set_stop_straight,
       enabled=lambda: not ui_state.engaged,
     )
+    self.limo_start_toggle = toggle_item_sp(
+      lambda: tr(LIMO_START_TITLE),
+      description=lambda: tr(LIMO_START_DESC),
+      initial_state=limo_start_enabled(),
+      callback=set_limo_start,
+      enabled=lambda: not ui_state.engaged,
+    )
     self.torque_toggle = toggle_item_sp(
       lambda: tr(TORQUE_TITLE),
       description=lambda: tr(TORQUE_DESC),
@@ -155,7 +170,8 @@ class VinFastSettings(BrandSettings):
       callback=set_car_set_speed,
       enabled=lambda: not ui_state.engaged,
     )
-    self.items = [self.reengage_toggle, self.follow_toggle, self.curve_toggle, self.stop_toggle, self.quiet_toggle, self.torque_toggle, self.set_speed_toggle, self.cpu_toggle]
+    self.items = [self.reengage_toggle, self.follow_toggle, self.curve_toggle, self.stop_toggle, self.limo_start_toggle,
+                  self.quiet_toggle, self.torque_toggle, self.set_speed_toggle, self.cpu_toggle]
 
   def update_settings(self):
     offroad = not ui_state.engaged
@@ -166,6 +182,8 @@ class VinFastSettings(BrandSettings):
     self.curve_toggle.action_item.set_state(curve_guard_enabled())
     self.stop_toggle.action_item.set_enabled(offroad)
     self.stop_toggle.action_item.set_state(stop_straight_enabled())
+    self.limo_start_toggle.action_item.set_enabled(offroad)
+    self.limo_start_toggle.action_item.set_state(limo_start_enabled())
     self.torque_toggle.action_item.set_enabled(offroad)
     self.torque_toggle.action_item.set_state(adaptive_torque_enabled())
     self.set_speed_toggle.action_item.set_enabled(offroad)
