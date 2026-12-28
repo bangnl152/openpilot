@@ -9,6 +9,7 @@ from pathlib import Path
 from openpilot.common.params import Params
 from openpilot.selfdrive.car.vf_car_set_speed import car_set_speed_enabled, set_car_set_speed
 from openpilot.selfdrive.controls.lib.vn_follow import set_vn_follow, vn_follow_enabled
+from openpilot.selfdrive.ui.vf_big_model_colors import big_model_colors_enabled, set_big_model_colors
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.brands.base import BrandSettings
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.multilang import tr, tr_noop
@@ -33,6 +34,12 @@ FOLLOW_TITLE = tr_noop("VinFast - VN follow distance")
 FOLLOW_DESC = tr_noop(
   "Above 60 km/h, keep at least the legal gap (35, 55, 70, or 100 m). "
   "Turn this off to use only the personality gap."
+)
+COLORS_TITLE = tr_noop("Jetlink - Magenta big model")
+COLORS_DESC = tr_noop(
+  "While Jetlink's big model drives (a phone or a Jetson), draw the path and the lane lines in magenta "
+  "and keep the chestnut icon on screen in magenta, so you can see at a glance which model drives. "
+  "Display only: driving is not changed."
 )
 
 
@@ -89,7 +96,13 @@ class VinFastSettings(BrandSettings):
       callback=set_car_set_speed,
       enabled=lambda: not ui_state.engaged,
     )
-    self.items = [self.reengage_toggle, self.follow_toggle, self.set_speed_toggle]
+    self.colors_toggle = toggle_item_sp(
+      lambda: tr(COLORS_TITLE),
+      description=lambda: tr(COLORS_DESC),
+      initial_state=big_model_colors_enabled(),
+      callback=set_big_model_colors,
+    )
+    self.items = [self.reengage_toggle, self.follow_toggle, self.set_speed_toggle, self.colors_toggle]
 
   def update_settings(self):
     offroad = not ui_state.engaged
@@ -98,3 +111,4 @@ class VinFastSettings(BrandSettings):
     self.follow_toggle.action_item.set_state(vn_follow_enabled())
     self.set_speed_toggle.action_item.set_enabled(offroad)
     self.set_speed_toggle.action_item.set_state(car_set_speed_enabled())
+    self.colors_toggle.action_item.set_state(big_model_colors_enabled())

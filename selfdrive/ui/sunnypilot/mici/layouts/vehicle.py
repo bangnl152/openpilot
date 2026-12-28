@@ -12,6 +12,7 @@ from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigToggle, Gre
 from openpilot.selfdrive.car.vf_car_set_speed import car_set_speed_enabled, set_car_set_speed
 from openpilot.selfdrive.controls.lib.vn_follow import set_vn_follow, vn_follow_enabled
 from openpilot.selfdrive.controls.lib.vf_stop_straight import set_stop_straight, stop_straight_enabled
+from openpilot.selfdrive.ui.vf_big_model_colors import big_model_colors_enabled, set_big_model_colors
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.brands.vinfast import _reengage_enabled, _set_reengage
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.platform_selector import CAR_LIST_JSON_OUT
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -123,6 +124,9 @@ class VehicleLayoutMici(NavScroller):
     self._set_speed_toggle.set_enabled(lambda: not ui_state.engaged)
     self._stop_toggle = BigToggle(tr("straight at stop"), initial_state=stop_straight_enabled(), toggle_callback=set_stop_straight)
     self._stop_toggle.set_enabled(lambda: not ui_state.engaged)
+    # display only: can be switched while driving
+    self._colors_toggle = BigToggle(tr("magenta big model"), initial_state=big_model_colors_enabled(),
+                                    toggle_callback=set_big_model_colors)
 
     self._status_card = GreyBigButton(tr("car model"), "")
 
@@ -130,7 +134,8 @@ class VehicleLayoutMici(NavScroller):
     self._vinfast_btn = BigButton(tr("vinfast"), "")
     self._vinfast_btn.set_click_callback(lambda: gui_app.push_widget(self._picker))
 
-    self._scroller.add_widgets([self._vinfast_btn, self._status_card, self._reengage_toggle, self._follow_toggle, self._set_speed_toggle, self._stop_toggle])
+    self._scroller.add_widgets([self._vinfast_btn, self._status_card, self._reengage_toggle, self._follow_toggle, self._set_speed_toggle, self._stop_toggle,
+                                self._colors_toggle])
 
   def show_event(self):
     super().show_event()
@@ -138,6 +143,7 @@ class VehicleLayoutMici(NavScroller):
     self._follow_toggle.set_checked(vn_follow_enabled())
     self._set_speed_toggle.set_checked(car_set_speed_enabled())
     self._stop_toggle.set_checked(stop_straight_enabled())
+    self._colors_toggle.set_checked(big_model_colors_enabled())
 
   def _status_text(self, selected: str | None, offroad: bool) -> str:
     platforms = vinfast_platforms()
@@ -157,6 +163,7 @@ class VehicleLayoutMici(NavScroller):
     self._reengage_toggle.set_value(tr("on") if self._reengage_toggle._checked else tr("off"))
     self._follow_toggle.set_value(tr("on") if self._follow_toggle._checked else tr("off"))
     self._set_speed_toggle.set_value(tr("on") if self._set_speed_toggle._checked else tr("off"))
+    self._colors_toggle.set_value(tr("on") if self._colors_toggle._checked else tr("off"))
 
     status = self._status_text(selected, offroad)
     if self._status_card.get_value() != status:
