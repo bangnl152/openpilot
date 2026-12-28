@@ -20,6 +20,7 @@ from openpilot.selfdrive.controls.lib.vf_stop_follow import FOLLOW_FINGERPRINTS,
 from openpilot.selfdrive.controls.lib.vf_brake_shaping import VfBrakeShaper, brake_floor_gain
 from openpilot.selfdrive.controls.lib.vf_cut_in import VfCutIn
 from openpilot.selfdrive.controls.lib.vf_roll_to_gap import VfRollToGap
+from openpilot.selfdrive.controls.lib.vf_limo_start import VfLimoStart, grade_of
 from openpilot.selfdrive.controls.lib.vf_steady_follow import (GAP_ACCEL_MAX, OPEN_ROAD_ACCEL_MAX, VfSteadyFollow, open_road,
                                                               set_speed_brake_floor)
 from openpilot.common.swaglog import cloudlog
@@ -358,6 +359,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.vf_cut_in = VfCutIn(dt) if CP.brand == "vinfast" else None
     self.vf_roll = VfRollToGap(dt) if CP.brand == "vinfast" else None
     self.vf_steady = VfSteadyFollow(dt) if CP.brand == "vinfast" else None
+    self.vf_limo_start = VfLimoStart(dt) if CP.brand == "vinfast" else None
 
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
@@ -443,6 +445,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
         self.vf_roll.reset()
       if self.vf_steady is not None:
         self.vf_steady.reset(self.a_desired)
+      if self.vf_limo_start is not None:
+        self.vf_limo_start.reset()
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -641,6 +645,23 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       elif steady < output_a_target:
         self.a_desired = min(self.a_desired, steady)
       output_a_target = steady
+
+    # VinFast: pull away from a stop like the owner with Creep mode on: creep, then a gentle
+    # climb, and no brake-again behind a lead still pulling away (see vf_limo_start; switch, off by default).
+    if self.vf_limo_start is not None and not reset_state:
+      orient = sm['carControl'].orientationNED
+      t_gap = t_follow if t_follow is not None else t_personality
+      limo = self.vf_limo_start.update(
+        output_a_target, v_ego=v_ego, standstill=sm['carState'].standstill, lead=sm['radarState'].leadOne,
+        should_stop=self.output_should_stop, fcw=self.fcw,
+        stop_gap=vf_stop_lead_gap_m(sm['selfdriveState'].personality, self.CP.carFingerprint),
+        d_des=t_gap * v_ego + STOP_DISTANCE, grade=grade_of(orient[1]) if len(orient) == 3 else None)
+      # Keep the MPC on the accel actually published, both ways.
+      if limo > output_a_target:
+        self.a_desired = max(self.a_desired, limo)
+      elif limo < output_a_target:
+        self.a_desired = min(self.a_desired, limo)
+      output_a_target = limo
 
     for idx in range(2):
       accel_clip[idx] = np.clip(accel_clip[idx], self.prev_accel_clip[idx] - 0.05, self.prev_accel_clip[idx] + 0.05)
