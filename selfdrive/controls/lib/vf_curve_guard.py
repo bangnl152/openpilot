@@ -58,8 +58,9 @@ import numpy as np
 from openpilot.common.realtime import DT_CTRL
 
 HALF_WIDTH = 1.0          # VF8/VF9 ~2.0 m wide
-MARGIN = 0.4              # keep the body this far off the line, ahead (0.25 left it 0.05-0.08 m off in the 17/12 replay)
-MARGIN_NOW = 0.2          # ... and where the car is now
+MARGIN = 0.3              # keep the body this far off the line, ahead (0.25 left it 0.05-0.08 m off in the 17/12 replay;
+                          # 0.4 kept nudging in mild bends: 0.3 cuts guard time ~20 % in the logs, sharp bends unchanged)
+MARGIN_NOW = 0.15         # ... and where the car is now
 NOW_X = 2.0               # m: "now", just ahead of the bumper where the lines are reliable
 MIN_V = 15.0 / 3.6
 MAX_V = 90.0 / 3.6
