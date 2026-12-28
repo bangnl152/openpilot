@@ -5,7 +5,34 @@ import sys
 from pathlib import Path
 
 _IMPL_STEM = "radar_interface_impl"
+# bang-vf9-c4: switch "VinFast - New radar" (/data/qmpilot/VfRadarNew, missing = on).
+# On: the radar .so next to this file (qmpilot cf31e43). Off: the previous pair in
+# radar_prev/. radard and card read it when they start (each time the car turns on),
+# and the switch is locked while onroad, so both processes always load the same pair.
+# VF_RADAR_NEW=0/1 in the environment overrides the file (tests, replays).
+import os as _os
+
+
+def _radar_new() -> bool:
+  env = _os.environ.get("VF_RADAR_NEW")
+  if env is not None:
+    return env.strip().lower() not in ("0", "false")
+  for d in ("/data/qmpilot", "/persist/qmpilot"):
+    try:
+      with open(f"{d}/VfRadarNew", encoding="utf-8") as f:
+        text = f.read().strip().lower()
+    except OSError:
+      continue
+    if text in ("0", "false"):
+      return False
+    if text in ("1", "true"):
+      return True
+  return True
+
+
 _dir = Path(__file__).resolve().parent
+if not _radar_new() and (_dir / "radar_prev").is_dir():
+  _dir = _dir / "radar_prev"
 _so = next((p for suf in importlib.machinery.EXTENSION_SUFFIXES if (p := _dir / f"{_IMPL_STEM}{suf}").is_file()), None)
 if _so is None:
   raise ImportError(
