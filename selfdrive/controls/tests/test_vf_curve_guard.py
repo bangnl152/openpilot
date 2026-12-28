@@ -327,12 +327,45 @@ def test_no_push_with_no_line_seen(tmp_path):
   g = _held_outward(tmp_path, k)
   faded = _model(k, -1.0, probs=(0.15, 0.2))
   prev = g.update(k, faded, _V, True) - k
-  for _ in range(60):
+  for _ in range(100):                      # 1 s
     out = g.update(k, faded, _V, True) - k
-    # it lets go fast, but in steps no bigger than the room rate allows
-    assert abs(out - prev) <= (G.ROOM_RATE_DOWN * G.DT_CTRL + 1e-3) * abs(g.correction) + G.JERK_UP / _V ** 2 * G.DT_CTRL + 1e-9
+    # it lets go fast, but no faster than ROOM_JERK
+    assert abs(out - prev) <= G.ROOM_JERK / _V ** 2 * G.DT_CTRL + 1e-9
     prev = out
   assert prev == pytest.approx(0.0, abs=1e-9)
+
+
+def _lat_jerk(outs, v=_V):
+  return max(abs(b - a) for a, b in zip(outs, outs[1:], strict=False)) * v ** 2 / G.DT_CTRL
+
+
+def test_room_cut_is_jerk_limited(tmp_path):
+  # 000000e3 14:16:56 20/12: leaving the bend the lines jumped, room fell 1 -> 0 in ~1 s and took the
+  # 0.8 m/s^2 push off at ~2 m/s^3. Now the push comes off no faster than ROOM_JERK.
+  k = -0.012
+  g = _held_outward(tmp_path, k)
+  over = _model(k, -1.0, left=-1.7, right=1.05)   # the body now 0.05 m off the push-side line: no room
+  outs = [g.update(k, over, _V, True) - k for _ in range(150)]
+  assert _lat_jerk(outs) <= G.ROOM_JERK + 1e-6
+  assert outs[-1] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_no_swing_straight_back_the_other_way(tmp_path):
+  # 000000e3 14:16:58-14:17:00 20/12: right after letting go of a push outward, the guard pushed the
+  # other way (+0.36 m/s^2). It must wait REVERSE_HOLD_S once the push is gone.
+  k = 0.012
+  g = _guard(tmp_path)
+  _settle(g, k, _model(k, 1.0))                   # cutting a right bend: pushed left (negative)
+  assert g.applied < 0.0
+  wide = _model(k, -1.0, right=2.4)               # now running wide toward the left line: wants a push right
+  outs = []
+  for _ in range(int((G.REVERSE_HOLD_S + 3.0) / G.DT_CTRL)):
+    outs.append(g.update(k, wide, _V, True) - k)
+  quiet_at = next(i for i, o in enumerate(outs) if abs(o) * _V ** 2 <= G.QUIET_ACCEL)
+  hold_end = quiet_at + int(G.REVERSE_HOLD_S / G.DT_CTRL) - 1
+  assert max(outs[:hold_end]) <= 1e-9, "no push the other way while the last one has just gone"
+  assert max(outs) > 0.0, "after the hold it may correct the other way"
+  assert _lat_jerk(outs) <= max(G.ROOM_JERK, G.JERK_UP) + 1e-6
 
 
 def test_unseen_push_side_still_pushes_off_the_inside_line(tmp_path):
