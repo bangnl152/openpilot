@@ -185,6 +185,7 @@ class Controls(ControlsExt, ModelStateBase):
 
     # accel PID loop
     pid_accel_limits = self.CI.get_pid_accel_limits(self.CP, self.CP_SP, CS.vEgo, CS.vCruise * CV.KPH_TO_MS)
+    self.LoC.vf_pitch = float(self.calibrated_pose.orientation.y) if self.calibrated_pose is not None else None
     accel_cmd = float(self.LoC.update(CC.longActive, CS, long_plan.aTarget, long_plan.shouldStop, pid_accel_limits))
     # VF9: light accel bias only. Avoid large brake gain — it made stops start too early.
     if self.CP.brand == "vinfast" and getattr(self.CP, "carFingerprint", "") == "VINFAST_VF9":
