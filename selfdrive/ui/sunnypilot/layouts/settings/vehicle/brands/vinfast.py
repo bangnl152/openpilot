@@ -37,7 +37,7 @@ FOLLOW_DESC = tr_noop(
 )
 COLORS_TITLE = tr_noop("Jetlink - Magenta big model")
 COLORS_DESC = tr_noop(
-  "While Jetlink's big model drives (a phone or a Jetson), draw the path and the lane lines in magenta "
+  "While Jetlink's big model drives (a phone or a Jetson), draw the path, the lane lines and the steering wheel in magenta "
   "and keep the chestnut icon on screen in magenta, so you can see at a glance which model drives. "
   "Display only: driving is not changed."
 )

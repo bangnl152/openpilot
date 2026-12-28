@@ -273,7 +273,9 @@ class HudRenderer(Widget):
     # color and draw: blue while the big model drives (Jetlink), white on the small one
     alpha = int(self._wheel_alpha_filter.x)
     if not self._show_wheel_critical and self._big_model_driving():
-      color = rl.Color(*BIG_MODEL_WHEEL_RGB, alpha)
+      # magenta with the path and lane lines when the switch is on, else qmpilot's blue
+      rgb = big_colors.TINT_RGB if big_colors.colors_on() else BIG_MODEL_WHEEL_RGB
+      color = rl.Color(*rgb, alpha)
     else:
       color = rl.Color(255, 255, 255, alpha)
     rl.draw_texture_pro(wheel_txt, src_rect, dest_rect, origin, rotation, color)

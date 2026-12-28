@@ -7,6 +7,7 @@ drives the frames):
     engaged (mici);
   - the chestnut icon stays on screen, tinted magenta, for as long as Jetlink's
     big model drives, in place of a 2.5 s green flash (mici).
+  - the steering wheel is magenta in place of the blue big-model wheel (mici).
 On the small model, or with the switch off, nothing changes.
 
 The switch is /data/qmpilot/VfBigModelColors = 0/1 (missing = on), kept there because
