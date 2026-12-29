@@ -114,6 +114,48 @@ int main() {
   CHECK(mode == kNoOutput);
   CHECK(sends == 2 * Sender::kRepeats);
 
+  // --- StateWatch: climate status + steering-wheel button presses ---
+  {
+    StateWatch w;
+    const uint8_t idle[8] = {0x12, 0x34, 0, 0, 0, 0, 0, 0x01};
+    w.feed(0x3F7, idle, 8, 10.0);
+    CHECK(w.dirty());                       // first frame: something to write
+    std::string txt = w.render(10.0);
+    CHECK(!w.dirty());
+    CHECK(txt.find("0x3f7 1234000000000001 10.000") != std::string::npos);
+    CHECK(txt.find("press") == std::string::npos);
+    const uint8_t idle2[8] = {0x56, 0x78, 0, 0, 0, 0, 0, 0x01};   // counter only
+    w.feed(0x3F7, idle2, 8, 10.1);
+    CHECK(!w.dirty());
+    const uint8_t ok[8] = {0x9a, 0xbc, 0, 0, 0, 0, 0, 0x21};      // OK pressed: byte 7 bit 5
+    w.feed(0x3F7, ok, 8, 10.2);
+    w.feed(0x3F7, ok, 8, 10.34);                                   // held: no second press
+    w.feed(0x3F7, idle, 8, 10.48);                                 // released
+    const uint8_t b43[8] = {0, 0, 0, 0, 0x08, 0, 0, 0x01};         // byte 4 bit 3
+    w.feed(0x3F7, b43, 8, 11.0);
+    CHECK(w.dirty());
+    txt = w.render(11.0);
+    CHECK(txt.find("press 1 10.200 7.5") != std::string::npos);
+    CHECK(txt.find("press 2 11.000 4.3") != std::string::npos);
+    CHECK(txt.find("press 3") == std::string::npos);
+    const uint8_t s300[8] = {0x00, 0x20, 0x80, 0, 0, 0x2e, 0x2e, 0};
+    w.feed(0x300, s300, 8, 11.5);
+    CHECK(w.dirty());
+    txt = w.render(11.5);
+    CHECK(txt.find("0x300 00208000002e2e00 11.500") != std::string::npos);
+    w.feed(0x300, s300, 8, 12.5);                                  // same status a second later
+    CHECK(!w.dirty());
+    for (int i = 0; i < 20; i++) {                                 // ring keeps the last 16
+      w.feed(0x3F7, idle, 8, 20.0 + i);
+      w.feed(0x3F7, b43, 8, 20.5 + i);
+    }
+    txt = w.render(40.0);
+    CHECK(txt.find("press 6 ") == std::string::npos);
+    CHECK(txt.find("press 7 ") != std::string::npos);
+    CHECK(txt.find("press 22 ") != std::string::npos);
+    CHECK(!StateWatch::wanted(0x405) && StateWatch::wanted(0x310));
+  }
+
   std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
   return failures ? 1 : 0;
 }
