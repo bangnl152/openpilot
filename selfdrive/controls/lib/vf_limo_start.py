@@ -22,6 +22,9 @@ Four pieces, all behind one switch:
    wanted gap (the car behind is not kept waiting), then the cap climbs at RISE_JERK to
    cap_accel(v) (CAP_FAR when the gap is already FAR_EXCESS past the wanted one). A positive accel never rises faster than RISE_JERK. Uphill
    past FLAT_GRADE there is no creep cap; the climb starts at START_ACCEL.
+3b. Still standing when the plan goes (flat road): aTarget is kept to STAND_A. The packaged
+   controller sends max(~0.33, aTarget) as it lets the brake go and holds it ~1.3 s: 0.60 in
+   the logs, 0.83 m/s² on the IMU in one step (16:34:19 29/12; the owner creeps at 0.15..0.22).
 4. No go-stop-go: with TTC to spare (PUMP_TTC; no lead counts) a brake comes on no faster
    than PUMP_JERK, from where the throttle was; behind a lead still moving away with room
    past the standstill gap it is held to PUMP_FLOOR at most. In the logs the brake after the
@@ -53,6 +56,7 @@ FLAT_GRADE = 0.02        # [-] steeper than 2 % up or down: no release, stock st
 START_ACCEL = 0.30       # [m/s²] the packaged controller's own first step is +0.33..0.35
 # 3. creep, then throttle (planner, 20 Hz)
 CREEP_A = 0.15           # [m/s²] a VF9 at a crawl answers +0.10..0.15 with ~+0.14..0.35
+STAND_A = CREEP_A        # [m/s²] the most the plan asks while the car still stands and goes
 CREEP_S = 1.5            # [s]
 CREEP_END_V = 4.0 * KPH  # [m/s]
 RISE_JERK = 0.8          # [m/s³]
@@ -220,6 +224,11 @@ class VfLimoStart:
       self.active = False
       self.t = 0.0
       self.prev = 0.0
+      # Still standing and the plan goes: the packaged controller sends max(~0.33, aTarget) as
+      # it lets the brake go (0.60 at 16:34:19 29/12: 0.83 m/s² on the IMU in one step). Keep the
+      # plan to the creep, so it sends its own floor. Flat road only; a hill keeps the plan.
+      if self.switch.on and not should_stop and not fcw and is_flat(grade) and a_target > STAND_A:
+        return STAND_A
       return float(a_target)
     if self.stood:
       self.stood = False

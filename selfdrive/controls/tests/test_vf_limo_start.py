@@ -213,3 +213,25 @@ def test_longcontrol(on):
   for _ in range(300):
     lc2.update(True, CS, 0.0, True, lim)
   assert lc2.update(True, CS, 0.3, False, lim) == pytest.approx(STOP_ACCEL)
+
+
+def _stand(s, a, *, should_stop=False, grade=0.0, fcw=False):
+  return s.update(a, v_ego=0.0, standstill=True, lead=lead(5.5, 0.8), should_stop=should_stop, fcw=fcw,
+                  stop_gap=STOP_GAP, d_des=6.0, grade=grade)
+
+
+def test_standing_and_going_keeps_the_plan_to_the_creep(on):
+  # 16:34:19 29/12: the plan stepped to +0.60 while the car still stood, and the packaged controller sent it
+  s = VfLimoStart(DT_MDL)
+  assert _stand(s, 0.60) == L.STAND_A
+  assert _stand(s, 0.10) == 0.10                      # under the creep: as is
+  assert _stand(s, -0.5) == -0.5                      # a brake: as is
+
+
+@pytest.mark.parametrize("kw", [dict(should_stop=True), dict(grade=0.05), dict(grade=None), dict(fcw=True)])
+def test_standing_cap_off(on, kw):
+  assert _stand(VfLimoStart(DT_MDL), 0.60, **kw) == 0.60
+
+
+def test_standing_cap_switch_off(off):
+  assert _stand(VfLimoStart(DT_MDL), 0.60) == 0.60
