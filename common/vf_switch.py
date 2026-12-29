@@ -55,3 +55,16 @@ def radar_new_enabled() -> bool:
 
 def set_radar_new(on: bool) -> None:
   set_switch(RADAR_NEW, on)
+
+
+# pandad (selfdrive/pandad/vf_comfort_can) sends a climate request on the red panda only while
+# /data/qmpilot/VfComfortCan is "1"; missing = off. Requests come from vf9-comma-tools/comfort.
+COMFORT_CAN = "VfComfortCan"
+
+
+def comfort_can_enabled() -> bool:
+  return switch_enabled(COMFORT_CAN, False)
+
+
+def set_comfort_can(on: bool) -> None:
+  set_switch(COMFORT_CAN, on)
