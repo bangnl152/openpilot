@@ -1,0 +1,216 @@
+#include "selfdrive/pandad/vf_comfort_can.h"
+
+#include <cctype>
+#include <cstdio>
+
+namespace vf_comfort {
+
+namespace {
+
+// One request carried by a message: a bit field that sits on `idle` until the screen asks for something.
+struct Field {
+  int byte;
+  uint8_t shift, bits;   // value = (dat[byte] >> shift) & ((1 << bits) - 1)
+  uint8_t idle;
+  uint8_t min, max;
+  enum Kind { Fan, Temp, Intake, Fixed } kind;  // Fixed: must stay on idle
+  const char *name;
+};
+
+struct Rule {
+  uint32_t addr;
+  uint8_t len;
+  uint8_t fixed[8];      // expected byte where fixed_mask is set
+  uint8_t fixed_mask;
+  Field fields[4];
+  int n_fields;
+};
+
+// Decoded with can_watch.py and checked against the climate status messages (vf9-comma-tools
+// can-decode/README.md). Each request message is sent by the screen with every field on its idle value
+// except the one being changed: exactly one field may leave idle per frame.
+//  0x405 (front, rows 1-2):
+//    b1 low nibble  = fan level 1..6, idle 7 (19/12/2026)                  -> status 0x300 b1 >> 4
+//    b1 high nibble = air intake 0 inside, 1 outside, 2 auto, idle 3 (20/12) -> status 0x300 b2 >> 6
+//    b3             = driver temperature °C * 2, idle 0xFF (20/12)      -> status 0x300 b5
+//    b4             = passenger temperature °C * 2, idle 0xFF (20/12)   -> status 0x300 b6
+//                     (16-32 °C as row 3)
+//  0x220 (row 3):
+//    b1 low nibble  = fan level 0..6 (0 = off), idle 7, high nibble always 1 (19-20/12) -> status 0x310 b1 >> 4
+//    b3             = temperature °C * 2, 16-32 °C (screen limits), idle 0xFF (20/12)  -> status 0x310 b5
+const Rule kRules[] = {
+  {0x405, 6, {0x30, 0x00, 0x07, 0x00, 0x00, 0x3F}, 0b100101,
+   {{1, 0, 4, 7, 1, 6, Field::Fan, "quạt hàng 1-2"},
+    {1, 4, 4, 3, 0, 2, Field::Intake, "lấy gió"},
+    {3, 0, 8, 0xFF, 0x20, 0x40, Field::Temp, "nhiệt độ bên lái"},
+    {4, 0, 8, 0xFF, 0x20, 0x40, Field::Temp, "nhiệt độ bên phụ"}}, 4},
+  {0x220, 6, {0x00, 0x00, 0xE7, 0x00, 0xFF, 0x3F}, 0b110101,
+   {{1, 0, 4, 7, 0, 6, Field::Fan, "quạt hàng 3"},
+    {1, 4, 4, 1, 1, 1, Field::Fixed, "byte 1 nửa cao"},
+    {3, 0, 8, 0xFF, 0x20, 0x40, Field::Temp, "nhiệt độ hàng 3"}}, 3},
+};
+
+uint8_t field_value(const Field &fd, const std::vector<uint8_t> &dat) {
+  return (uint8_t)((dat[fd.byte] >> fd.shift) & ((1u << fd.bits) - 1u));
+}
+
+const Rule *rule_for(uint32_t addr) {
+  for (const auto &r : kRules) {
+    if (r.addr == addr) return &r;
+  }
+  return nullptr;
+}
+
+int hexval(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  c = (char)std::tolower((unsigned char)c);
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  return -1;
+}
+
+}  // namespace
+
+bool validate(const Frame &f, std::string *why) {
+  const Rule *r = rule_for(f.addr);
+  char buf[112];
+  auto fail = [&](const char *msg) { if (why) *why = msg; return false; };
+  if (r == nullptr) {
+    std::snprintf(buf, sizeof(buf), "0x%X không nằm trong danh sách cho phép", f.addr);
+    return fail(buf);
+  }
+  if (f.dat.size() != r->len) {
+    std::snprintf(buf, sizeof(buf), "0x%X phải dài %d byte, nhận %zu", f.addr, r->len, f.dat.size());
+    return fail(buf);
+  }
+  for (int i = 0; i < r->len; i++) {
+    if (((r->fixed_mask >> i) & 1) && f.dat[i] != r->fixed[i]) {
+      std::snprintf(buf, sizeof(buf), "0x%X byte %d phải là %02X, nhận %02X", f.addr, i, r->fixed[i], f.dat[i]);
+      return fail(buf);
+    }
+  }
+  int requests = 0;
+  for (int k = 0; k < r->n_fields; k++) {
+    const Field &fd = r->fields[k];
+    const uint8_t v = field_value(fd, f.dat);
+    if (v == fd.idle) continue;
+    if (fd.kind == Field::Fixed) {
+      std::snprintf(buf, sizeof(buf), "0x%X %s phải là %X, nhận %X", f.addr, fd.name, fd.idle, v);
+      return fail(buf);
+    }
+    if (v < fd.min || v > fd.max) {
+      std::snprintf(buf, sizeof(buf), "0x%X byte %d (%s) = %02X ngoài khoảng %02X..%02X", f.addr, fd.byte, fd.name, v,
+                    fd.min, fd.max);
+      return fail(buf);
+    }
+    requests++;
+  }
+  if (requests != 1) {
+    std::snprintf(buf, sizeof(buf), "0x%X phải có đúng 1 lệnh trong frame, có %d", f.addr, requests);
+    return fail(buf);
+  }
+  return true;
+}
+
+bool parse_request(const std::string &text, Frame *out, std::string *why) {
+  Frame f;
+  size_t i = 0;
+  auto skip_space = [&]() { while (i < text.size() && std::isspace((unsigned char)text[i])) i++; };
+  skip_space();
+  if (i + 1 < text.size() && text[i] == '0' && (text[i + 1] == 'x' || text[i + 1] == 'X')) i += 2;
+  int digits = 0;
+  while (i < text.size() && hexval(text[i]) >= 0 && digits < 8) {
+    f.addr = f.addr * 16 + hexval(text[i]);
+    i++;
+    digits++;
+  }
+  if (digits == 0) {
+    if (why) *why = "thiếu địa chỉ";
+    return false;
+  }
+  skip_space();
+  std::string hex;
+  for (; i < text.size(); i++) {
+    if (std::isspace((unsigned char)text[i])) continue;
+    if (hexval(text[i]) < 0) {
+      if (why) *why = "dữ liệu không phải hex";
+      return false;
+    }
+    hex.push_back(text[i]);
+  }
+  if (hex.empty() || hex.size() % 2 != 0 || hex.size() > 16) {
+    if (why) *why = "dữ liệu phải là 1..8 byte hex";
+    return false;
+  }
+  for (size_t k = 0; k < hex.size(); k += 2) {
+    f.dat.push_back((uint8_t)(hexval(hex[k]) * 16 + hexval(hex[k + 1])));
+  }
+  if (!validate(f, why)) return false;
+  *out = f;
+  return true;
+}
+
+std::string describe(const Frame &f) {
+  char buf[64];
+  std::snprintf(buf, sizeof(buf), "0x%03X", f.addr);
+  std::string s = buf;
+  for (uint8_t b : f.dat) {
+    std::snprintf(buf, sizeof(buf), " %02x", b);
+    s += buf;
+  }
+  const Rule *r = rule_for(f.addr);
+  if (r == nullptr || f.dat.size() != r->len) return s;
+  for (int k = 0; k < r->n_fields; k++) {
+    const Field &fd = r->fields[k];
+    const uint8_t v = field_value(fd, f.dat);
+    if (v == fd.idle || fd.kind == Field::Fixed) continue;
+    if (fd.kind == Field::Fan) {
+      std::snprintf(buf, sizeof(buf), " (%s %s)", fd.name, v == 0 ? "tắt" : ("mức " + std::to_string(v)).c_str());
+    } else if (fd.kind == Field::Intake) {
+      static const char *kIntake[] = {"trong", "ngoài", "tự động"};
+      std::snprintf(buf, sizeof(buf), " (%s %s)", fd.name, v < 3 ? kIntake[v] : "?");
+    } else {
+      std::snprintf(buf, sizeof(buf), " (%s %.1f °C)", fd.name, v * 0.5);
+    }
+    s += buf;
+  }
+  return s;
+}
+
+bool Sender::request(const Frame &f, double now, std::string *why) {
+  if (!validate(f, why)) return false;
+  if (active()) {
+    if (why) *why = "đang gửi lệnh trước";
+    return false;
+  }
+  if (now - last_request_ < kMinGap) {
+    if (why) *why = "quá nhanh: tối đa 1 lệnh mỗi giây";
+    return false;
+  }
+  frame_ = f;
+  pending_ = true;
+  last_request_ = now;
+  return true;
+}
+
+void Sender::tick(double now, Io &io) {
+  if (pending_ && state_ == State::Idle) {
+    io.set_safety_mode(kAllOutput);
+    state_ = State::Sending;
+    pending_ = false;
+    sent_ = 0;
+    next_ = now;
+  }
+  if (state_ != State::Sending || now < next_) return;
+  if (sent_ < kRepeats) {
+    io.send(frame_);
+    sent_++;
+    next_ = now + kPeriod;
+    return;
+  }
+  // back to what pandad wants now (it may have gone on/offroad meanwhile); never leave it on allOutput
+  uint8_t mode = io.resting_mode();
+  io.set_safety_mode(mode == kAllOutput ? kSilent : mode);
+  state_ = State::Idle;
+}
+
+}  // namespace vf_comfort
