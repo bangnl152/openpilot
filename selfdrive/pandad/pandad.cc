@@ -179,7 +179,8 @@ void can_send_thread(std::vector<Panda *> pandas, bool fake_send) {
   }
 }
 
-void can_recv(std::vector<Panda *> &pandas, PubMaster *pm) {
+// watch: climate/button frames from the red panda's CAN0 (src == watch_bus) go to vf_comfort's StateWatch too
+void can_recv(std::vector<Panda *> &pandas, PubMaster *pm, vf_comfort::StateWatch *watch = nullptr, long watch_bus = -1) {
   static std::vector<can_frame> raw_can_data;
   {
     bool comms_healthy = true;
@@ -196,6 +197,10 @@ void can_recv(std::vector<Panda *> &pandas, PubMaster *pm) {
       canData[i].setAddress(raw_can_data[i].address);
       canData[i].setDat(kj::arrayPtr((uint8_t*)raw_can_data[i].dat.data(), raw_can_data[i].dat.size()));
       canData[i].setSrc(raw_can_data[i].src);
+      if (watch != nullptr && raw_can_data[i].src == watch_bus && vf_comfort::StateWatch::wanted(raw_can_data[i].address)) {
+        const std::string &d = raw_can_data[i].dat;
+        watch->feed(raw_can_data[i].address, (const uint8_t *)d.data(), d.size(), nanos_since_boot() * 1e-9);
+      }
     }
     pm->send("can", msg);
   }
@@ -539,6 +544,7 @@ namespace {
 const char *kComfortEnable = "/data/qmpilot/VfComfortCan";       // "1" = on; missing = off
 const char *kComfortRequest = "/dev/shm/vf_comfort_can";          // "<addr hex> <payload hex>"
 const char *kComfortResult = "/dev/shm/vf_comfort_can.result";    // outcome, for the bot
+const char *kComfortState = "/dev/shm/vf_comfort_state";          // StateWatch::render(), for vf9-comma-tools/comfort
 
 bool comfort_enabled() {
   std::ifstream f(kComfortEnable);
@@ -553,6 +559,15 @@ void comfort_result(const std::string &text) {
     f << text << "\n";
   }
   std::rename(tmp.c_str(), kComfortResult);
+}
+
+void comfort_write_state(vf_comfort::StateWatch &watch, double now) {
+  const std::string tmp = std::string(kComfortState) + ".tmp";
+  {
+    std::ofstream f(tmp, std::ios::trunc);
+    f << watch.render(now);
+  }
+  std::rename(tmp.c_str(), kComfortState);
 }
 
 // Called at 10 Hz: take a waiting request, if any.
@@ -614,6 +629,7 @@ void pandad_run(std::vector<Panda *> &pandas) {
     comfort_panda = pandas[1];
   }
   vf_comfort::Sender comfort;
+  vf_comfort::StateWatch comfort_watch;
   bool comfort_on = false;
   bool comfort_onroad = false;
   vf_comfort::Io comfort_io;
@@ -633,7 +649,8 @@ void pandad_run(std::vector<Panda *> &pandas) {
 
   // Main loop: receive CAN data and process states
   while (!do_exit && check_all_connected(pandas)) {
-    can_recv(pandas, &pm);
+    can_recv(pandas, &pm, comfort_panda != nullptr ? &comfort_watch : nullptr,
+             comfort_panda != nullptr ? (long)comfort_panda->bus_offset : -1L);
 
     // Process peripheral state at ~20 Hz (divisor scales with PANDAD_MAIN_HZ)
     if (rk.frame() % peripheral_div == 0) {
@@ -668,6 +685,7 @@ void pandad_run(std::vector<Panda *> &pandas) {
       if (comfort_panda != nullptr) {
         if (rk.frame() % (panda_state_div * 10) == 0) comfort_on = comfort_enabled();  // ~1 Hz
         comfort_poll(comfort, comfort_on, nanos_since_boot() * 1e-9);
+        if (comfort_watch.dirty()) comfort_write_state(comfort_watch, nanos_since_boot() * 1e-9);
       }
       process_panda_state(pandas, &pm, engaged, engaged_mads, close_relay, spoofing_started, always_offroad, mask_vinfast_harness_ignition,
                           (comfort_panda != nullptr && comfort.active()) ? 1 : -1);

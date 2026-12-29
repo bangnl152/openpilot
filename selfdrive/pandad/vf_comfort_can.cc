@@ -213,4 +213,58 @@ void Sender::tick(double now, Io &io) {
   state_ = State::Idle;
 }
 
+// ---- StateWatch ----
+
+void StateWatch::feed(uint32_t addr, const uint8_t *dat, size_t len, double now) {
+  Seen *seen = addr == 0x300 ? &s300_ : addr == 0x310 ? &s310_ : addr == 0x3F7 ? &s3f7_ : nullptr;
+  if (seen == nullptr) return;
+  std::vector<uint8_t> d(dat, dat + len);
+  if (addr == 0x3F7) {
+    // bytes 0-1 change on every frame (counter/checksum?): only the button bytes count as a change
+    bool changed = seen->dat.size() != d.size();
+    if (!changed && d.size() == 8) {
+      for (size_t i = 2; i < 8; i++) {
+        const uint8_t rise = d[i] & ~seen->dat[i];
+        if (d[i] != seen->dat[i]) changed = true;
+        for (int b = 0; b < 8; b++) {
+          if ((rise >> b) & 1) {
+            presses_.push_back({++seq_, now, (int)i, b});
+            if (presses_.size() > kPressRing) presses_.pop_front();
+          }
+        }
+      }
+    }
+    if (changed) dirty_ = true;
+  } else if (d != seen->dat) {
+    dirty_ = true;
+  }
+  seen->dat = d;
+  seen->t = now;
+}
+
+std::string StateWatch::render(double now) {
+  auto hex = [](const std::vector<uint8_t> &d) {
+    std::string out;
+    char b[3];
+    for (uint8_t x : d) { std::snprintf(b, sizeof(b), "%02x", x); out += b; }
+    return out;
+  };
+  char line[96];
+  std::string out;
+  std::snprintf(line, sizeof(line), "t %.3f\n", now);
+  out += line;
+  const std::pair<const char *, const Seen *> all[] = {{"0x300", &s300_}, {"0x310", &s310_}, {"0x3f7", &s3f7_}};
+  for (const auto &[name, seen] : all) {
+    if (seen->t < 0) continue;
+    std::snprintf(line, sizeof(line), "%s %s %.3f\n", name, hex(seen->dat).c_str(), seen->t);
+    out += line;
+  }
+  for (const auto &p : presses_) {
+    std::snprintf(line, sizeof(line), "press %llu %.3f %d.%d\n", (unsigned long long)p.seq, p.t, p.byte, p.bit);
+    out += line;
+  }
+  dirty_ = false;
+  return out;
+}
+
 }  // namespace vf_comfort

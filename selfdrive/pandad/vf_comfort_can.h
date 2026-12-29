@@ -12,6 +12,7 @@
 // No cereal/panda headers here, so the logic builds and is tested on its own (tests/test_vf_comfort_can.cc).
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <string>
 #include <vector>
@@ -61,6 +62,33 @@ private:
   int sent_ = 0;
   double next_ = 0.0;
   double last_request_ = -1e9;
+};
+
+// What scripts need to read back, without a SubMaster on "can": the climate status and the steering-wheel buttons
+// seen on the red panda's CAN0. pandad feeds every frame it receives there and rewrites
+// /dev/shm/vf_comfort_state (render()) when something changed, at most 10 Hz:
+//   t <s since boot>                      when the file was written
+//   0x300 <hex> <t>  0x310 <hex> <t>      latest climate status frames (front / row 3) and when they came
+//   0x3f7 <hex> <t>                       latest steering-wheel button frame
+//   press <seq> <t> <byte>.<bit>          rising edges of bytes 2..7 of 0x3F7, the last kPressRing, oldest first
+// seq only grows, so a reader takes the presses with a seq above the last one it saw. Which bit is which button is
+// up to the reader (OK = 7.5); new buttons need no rebuild of pandad.
+class StateWatch {
+public:
+  static constexpr size_t kPressRing = 16;
+
+  static bool wanted(uint32_t addr) { return addr == 0x300 || addr == 0x310 || addr == 0x3F7; }
+  void feed(uint32_t addr, const uint8_t *dat, size_t len, double now);
+  bool dirty() const { return dirty_; }
+  std::string render(double now);  // the file's text; clears dirty
+
+private:
+  struct Seen { std::vector<uint8_t> dat; double t = -1.0; };
+  struct Press { uint64_t seq; double t; int byte; int bit; };
+  Seen s300_, s310_, s3f7_;
+  std::deque<Press> presses_;
+  uint64_t seq_ = 0;
+  bool dirty_ = false;
 };
 
 }  // namespace vf_comfort
