@@ -685,7 +685,8 @@ void pandad_run(std::vector<Panda *> &pandas) {
       if (comfort_panda != nullptr) {
         if (rk.frame() % (panda_state_div * 10) == 0) comfort_on = comfort_enabled();  // ~1 Hz
         comfort_poll(comfort, comfort_on, nanos_since_boot() * 1e-9);
-        if (comfort_watch.dirty()) comfort_write_state(comfort_watch, nanos_since_boot() * 1e-9);
+        const double comfort_now = nanos_since_boot() * 1e-9;
+        if (comfort_watch.due(comfort_now)) comfort_write_state(comfort_watch, comfort_now);
       }
       process_panda_state(pandas, &pm, engaged, engaged_mads, close_relay, spoofing_started, always_offroad, mask_vinfast_harness_ignition,
                           (comfort_panda != nullptr && comfort.active()) ? 1 : -1);

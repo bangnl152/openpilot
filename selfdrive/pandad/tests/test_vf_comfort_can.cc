@@ -156,6 +156,28 @@ int main() {
     CHECK(!StateWatch::wanted(0x405) && StateWatch::wanted(0x310));
   }
 
+  // --- StateWatch: speed (0x1A1) / gear (0xD9) rewrite the file at most every kSoftPeriod ---
+  {
+    StateWatch w;
+    CHECK(StateWatch::wanted(0x1A1) && StateWatch::wanted(0xD9));
+    const uint8_t sp[8] = {0, 0, 0x0A, 0x00, 0, 0, 0, 0};    // 0x0A00 / 64 = 40 km/h
+    const uint8_t gd[8] = {0, 0, 0, 0, 0x03, 0, 0, 0};       // D
+    w.feed(0x1A1, sp, 8, 1.0);
+    w.feed(0xD9, gd, 8, 1.0);
+    CHECK(!w.dirty());                                      // not a "change" by itself
+    CHECK(w.due(1.0));                                      // never written yet
+    std::string txt = w.render(1.0);
+    CHECK(txt.find("0x1a1 00000a0000000000 1.000") != std::string::npos);
+    CHECK(txt.find("0xd9 0000000003000000 1.000") != std::string::npos);
+    w.feed(0x1A1, sp, 8, 1.02);
+    CHECK(!w.due(1.2));                                     // within kSoftPeriod
+    CHECK(w.due(1.51));
+    const uint8_t s300[8] = {0, 0x20, 0x80, 0, 0, 0x2e, 0x2e, 0};
+    w.render(1.51);
+    w.feed(0x300, s300, 8, 1.6);
+    CHECK(w.due(1.6));                                      // a climate change: at once
+  }
+
   std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
   return failures ? 1 : 0;
 }
