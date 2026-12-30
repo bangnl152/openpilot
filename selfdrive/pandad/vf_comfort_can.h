@@ -66,10 +66,14 @@ private:
 
 // What scripts need to read back, without a SubMaster on "can": the climate status and the steering-wheel buttons
 // seen on the red panda's CAN0. pandad feeds every frame it receives there and rewrites
-// /dev/shm/vf_comfort_state (render()) when something changed, at most 10 Hz:
+// /dev/shm/vf_comfort_state (render()) when something changed, at most 10 Hz (speed / gear change all the time:
+// they alone rewrite it every kSoftPeriod):
 //   t <s since boot>                      when the file was written
 //   0x300 <hex> <t>  0x310 <hex> <t>      latest climate status frames (front / row 3) and when they came
 //   0x3f7 <hex> <t>                       latest steering-wheel button frame
+//   0x1a1 <hex> <t>  0xd9 <hex> <t>       speed ((b2 << 8 | b3) / 64 km/h) and gear (b4: 0 P, 1 R, 3 D), decoded
+//                                         30/12 from rlogs against carState; scripts use them instead of a carState
+//                                         socket (carState already has the 15 readers msgq allows)
 //   press <seq> <t> <byte>.<bit>          rising edges of bytes 2..7 of 0x3F7, the last kPressRing, oldest first
 // seq only grows, so a reader takes the presses with a seq above the last one it saw. Which bit is which button is
 // up to the reader (OK = 7.5); new buttons need no rebuild of pandad.
@@ -77,18 +81,26 @@ class StateWatch {
 public:
   static constexpr size_t kPressRing = 16;
 
-  static bool wanted(uint32_t addr) { return addr == 0x300 || addr == 0x310 || addr == 0x3F7; }
+  static constexpr double kSoftPeriod = 0.5;  // s between rewrites for speed / gear alone
+
+  static bool wanted(uint32_t addr) {
+    return addr == 0x300 || addr == 0x310 || addr == 0x3F7 || addr == 0x1A1 || addr == 0xD9;
+  }
   void feed(uint32_t addr, const uint8_t *dat, size_t len, double now);
   bool dirty() const { return dirty_; }
+  // time to rewrite the file: something changed, or only speed / gear and kSoftPeriod has passed
+  bool due(double now) const { return dirty_ || (soft_ && now - last_write_ >= kSoftPeriod); }
   std::string render(double now);  // the file's text; clears dirty
 
 private:
   struct Seen { std::vector<uint8_t> dat; double t = -1.0; };
   struct Press { uint64_t seq; double t; int byte; int bit; };
-  Seen s300_, s310_, s3f7_;
+  Seen s300_, s310_, s3f7_, s1a1_, sd9_;
   std::deque<Press> presses_;
   uint64_t seq_ = 0;
   bool dirty_ = false;
+  bool soft_ = false;
+  double last_write_ = -1e9;
 };
 
 }  // namespace vf_comfort
