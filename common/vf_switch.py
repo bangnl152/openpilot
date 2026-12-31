@@ -45,18 +45,6 @@ def set_cpu_freq_guard(on: bool) -> None:
   set_switch(CPU_FREQ_GUARD, on)
 
 
-# radard.py / radar_interface.py read this file themselves when they start (see there).
-RADAR_NEW = "VfRadarNew"
-
-
-def radar_new_enabled() -> bool:
-  return switch_enabled(RADAR_NEW, True)
-
-
-def set_radar_new(on: bool) -> None:
-  set_switch(RADAR_NEW, on)
-
-
 # pandad (selfdrive/pandad/vf_comfort_can) sends a climate request on the red panda only while
 # /data/qmpilot/VfComfortCan is "1"; missing = off. Requests come from vf9-comma-tools/comfort.
 COMFORT_CAN = "VfComfortCan"
