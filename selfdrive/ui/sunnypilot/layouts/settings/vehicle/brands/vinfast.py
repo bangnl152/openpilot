@@ -53,8 +53,8 @@ TORQUE_DESC = tr_noop(
 )
 RADAR_TITLE = tr_noop("VinFast - New radar")
 RADAR_DESC = tr_noop(
-  "On: the radar from qmpilot 2026.12.26. Off: the previous radar. Changes when openpilot is not engaged; "
-  "takes effect the next time the car is turned on."
+  "On: the radar from qmpilot 2026.12.26. Off: the previous radar. Takes effect the next time the car is turned on; "
+  "only changes while parked."
 )
 CPU_TITLE = tr_noop("CPU frequency guard")
 CPU_DESC = tr_noop(
@@ -172,7 +172,7 @@ class VinFastSettings(BrandSettings):
       description=lambda: tr(RADAR_DESC),
       initial_state=radar_new_enabled(),
       callback=set_radar_new,
-      enabled=lambda: not ui_state.engaged,
+      enabled=lambda: not ui_state.started,
     )
     self.quiet_toggle = toggle_item_sp(
       lambda: tr(QUIET_TITLE),
@@ -213,7 +213,7 @@ class VinFastSettings(BrandSettings):
     self.torque_toggle.action_item.set_enabled(offroad)
     self.torque_toggle.action_item.set_state(adaptive_torque_enabled())
     self.set_speed_toggle.action_item.set_enabled(offroad)
-    self.radar_toggle.action_item.set_enabled(offroad)
+    self.radar_toggle.action_item.set_enabled(not ui_state.started)
     self.radar_toggle.action_item.set_state(radar_new_enabled())
     self.cpu_toggle.action_item.set_enabled(offroad)
     self.cpu_toggle.action_item.set_state(cpu_freq_guard_enabled())
