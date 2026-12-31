@@ -13,7 +13,7 @@ struct Field {
   uint8_t shift, bits;   // value = (dat[byte] >> shift) & ((1 << bits) - 1)
   uint8_t idle;
   uint8_t min, max;
-  enum Kind { Fan, Temp, Intake, Fixed } kind;  // Fixed: must stay on idle
+  enum Kind { Fan, Temp, Intake, Seat, Fixed } kind;  // Fixed: must stay on idle
   const char *name;
 };
 
@@ -22,8 +22,9 @@ struct Rule {
   uint8_t len;
   uint8_t fixed[8];      // expected byte where fixed_mask is set
   uint8_t fixed_mask;
-  Field fields[4];
+  Field fields[6];
   int n_fields;
+  bool whole_state;      // the frame carries every field's value (no idle): each must be in range, any number may be set
 };
 
 // Decoded with can_watch.py and checked against the climate status messages (vf9-comma-tools
@@ -38,6 +39,10 @@ struct Rule {
 //  0x220 (row 3):
 //    b1 low nibble  = fan level 0..6 (0 = off), idle 7, high nibble always 1 (19-20/12) -> status 0x310 b1 >> 4
 //    b3             = temperature °C * 2, 16-32 °C (screen limits), idle 0xFF (20/12)  -> status 0x310 b5
+//  0x406 (seat cooling, 31/12/2026, can_watch while the owner set every seat 1-2-3-off twice):
+//    b2 bits 0-2 = driver, bits 3-5 = passenger, b3 bits 0-2 = rear left, bits 3-5 = rear right, level 0..3 (0 = off);
+//    b2, b3 bits 6-7 always 11; b0, b1 always 0xC0 (seat heating? never touched). No idle value seen: the frame
+//    carries all four seats, so a request has to repeat the other seats' level (status 0x419 b1 front, 0x41A b0 rear).
 const Rule kRules[] = {
   {0x405, 6, {0x30, 0x00, 0x07, 0x00, 0x00, 0x3F}, 0b100101,
    {{1, 0, 4, 7, 1, 6, Field::Fan, "quạt hàng 1-2"},
@@ -48,6 +53,13 @@ const Rule kRules[] = {
    {{1, 0, 4, 7, 0, 6, Field::Fan, "quạt hàng 3"},
     {1, 4, 4, 1, 1, 1, Field::Fixed, "byte 1 nửa cao"},
     {3, 0, 8, 0xFF, 0x20, 0x40, Field::Temp, "nhiệt độ hàng 3"}}, 3},
+  {0x406, 4, {0xC0, 0xC0, 0x00, 0x00}, 0b0011,
+   {{2, 0, 3, 0, 0, 3, Field::Seat, "ghế lái"},
+    {2, 3, 3, 0, 0, 3, Field::Seat, "ghế phụ"},
+    {2, 6, 2, 3, 3, 3, Field::Fixed, "byte 2 bit cao"},
+    {3, 0, 3, 0, 0, 3, Field::Seat, "ghế sau trái"},
+    {3, 3, 3, 0, 0, 3, Field::Seat, "ghế sau phải"},
+    {3, 6, 2, 3, 3, 3, Field::Fixed, "byte 3 bit cao"}}, 6, true},
 };
 
 uint8_t field_value(const Field &fd, const std::vector<uint8_t> &dat) {
@@ -92,6 +104,13 @@ bool validate(const Frame &f, std::string *why) {
   for (int k = 0; k < r->n_fields; k++) {
     const Field &fd = r->fields[k];
     const uint8_t v = field_value(fd, f.dat);
+    if (r->whole_state && fd.kind != Field::Fixed) {
+      if (v < fd.min || v > fd.max) {
+        std::snprintf(buf, sizeof(buf), "0x%X %s = %d ngoài khoảng %d..%d", f.addr, fd.name, v, fd.min, fd.max);
+        return fail(buf);
+      }
+      continue;
+    }
     if (v == fd.idle) continue;
     if (fd.kind == Field::Fixed) {
       std::snprintf(buf, sizeof(buf), "0x%X %s phải là %X, nhận %X", f.addr, fd.name, fd.idle, v);
@@ -104,7 +123,7 @@ bool validate(const Frame &f, std::string *why) {
     }
     requests++;
   }
-  if (requests != 1) {
+  if (!r->whole_state && requests != 1) {
     std::snprintf(buf, sizeof(buf), "0x%X phải có đúng 1 lệnh trong frame, có %d", f.addr, requests);
     return fail(buf);
   }
@@ -162,6 +181,11 @@ std::string describe(const Frame &f) {
   for (int k = 0; k < r->n_fields; k++) {
     const Field &fd = r->fields[k];
     const uint8_t v = field_value(fd, f.dat);
+    if (fd.kind == Field::Seat) {
+      std::snprintf(buf, sizeof(buf), " (%s %s)", fd.name, v == 0 ? "tắt" : ("mức " + std::to_string(v)).c_str());
+      s += buf;
+      continue;
+    }
     if (v == fd.idle || fd.kind == Field::Fixed) continue;
     if (fd.kind == Field::Fan) {
       std::snprintf(buf, sizeof(buf), " (%s %s)", fd.name, v == 0 ? "tắt" : ("mức " + std::to_string(v)).c_str());
@@ -218,7 +242,7 @@ void Sender::tick(double now, Io &io) {
 void StateWatch::feed(uint32_t addr, const uint8_t *dat, size_t len, double now) {
   Seen *seen = addr == 0x300 ? &s300_ : addr == 0x310 ? &s310_ : addr == 0x3F7 ? &s3f7_
              : addr == 0x1A1 ? &s1a1_ : addr == 0xD9 ? &sd9_ : addr == 0x302 ? &s302_ : addr == 0x2CA ? &s2ca_
-             : nullptr;
+             : addr == 0x419 ? &s419_ : addr == 0x41A ? &s41a_ : nullptr;
   if (seen == nullptr) return;
   if (addr == 0x1A1 || addr == 0xD9 || addr == 0x302 || addr == 0x2CA) {
     // 50 / 25 / 1 / 10 Hz, and 0x302 carries a pressure that changes every frame: keep the latest, rewrite the
@@ -265,7 +289,8 @@ std::string StateWatch::render(double now) {
   out += line;
   const std::pair<const char *, const Seen *> all[] = {{"0x300", &s300_}, {"0x310", &s310_}, {"0x3f7", &s3f7_},
                                                        {"0x1a1", &s1a1_}, {"0xd9", &sd9_},
-                                                       {"0x302", &s302_}, {"0x2ca", &s2ca_}};
+                                                       {"0x302", &s302_}, {"0x2ca", &s2ca_},
+                                                       {"0x419", &s419_}, {"0x41a", &s41a_}};
   for (const auto &[name, seen] : all) {
     if (seen->t < 0) continue;
     std::snprintf(line, sizeof(line), "%s %s %.3f\n", name, hex(seen->dat).c_str(), seen->t);

@@ -76,6 +76,8 @@ private:
 //                                         socket (carState already has the 15 readers msgq allows)
 //   0x302 <hex> <t>  0x2ca <hex> <t>      temperatures, b * 0.5 - 40 °C (0xFF = not valid yet), decoded 31/12 from
 //                                         rlogs: 0x302 (1 Hz, climate) b3 cabin, b4 outside; 0x2CA (10 Hz) b2 outside
+//   0x419 <hex> <t>  0x41a <hex> <t>      seat cooling status, 0..3 per seat (31/12): 0x419 b1 front (bits 0-2 driver,
+//                                         3-5 passenger), 0x41A b0 rear (left, right); only once a seat was touched?
 //   press <seq> <t> <byte>.<bit>          rising edges of bytes 2..7 of 0x3F7, the last kPressRing, oldest first
 // seq only grows, so a reader takes the presses with a seq above the last one it saw. Which bit is which button is
 // up to the reader (OK = 7.5); new buttons need no rebuild of pandad.
@@ -87,7 +89,7 @@ public:
 
   static bool wanted(uint32_t addr) {
     return addr == 0x300 || addr == 0x310 || addr == 0x3F7 || addr == 0x1A1 || addr == 0xD9 ||
-           addr == 0x302 || addr == 0x2CA;
+           addr == 0x302 || addr == 0x2CA || addr == 0x419 || addr == 0x41A;
   }
   void feed(uint32_t addr, const uint8_t *dat, size_t len, double now);
   bool dirty() const { return dirty_; }
@@ -98,7 +100,7 @@ public:
 private:
   struct Seen { std::vector<uint8_t> dat; double t = -1.0; };
   struct Press { uint64_t seq; double t; int byte; int bit; };
-  Seen s300_, s310_, s3f7_, s1a1_, sd9_, s302_, s2ca_;
+  Seen s300_, s310_, s3f7_, s1a1_, sd9_, s302_, s2ca_, s419_, s41a_;
   std::deque<Press> presses_;
   uint64_t seq_ = 0;
   bool dirty_ = false;
