@@ -178,6 +178,26 @@ int main() {
     CHECK(w.due(1.6));                                      // a climate change: at once
   }
 
+  // --- StateWatch: temperatures (0x302 cabin/outside, 0x2CA outside) are soft too ---
+  {
+    StateWatch w;
+    CHECK(StateWatch::wanted(0x302) && StateWatch::wanted(0x2CA));
+    const uint8_t t302[6] = {0xf5, 0xf7, 0x03, 0x88, 0x8d, 0x53};  // cabin 28.0, outside 30.5 °C
+    const uint8_t t2ca[8] = {0x62, 0xf4, 0x8e, 0x00, 0x8e, 0x7f, 0xff, 0xff};  // outside 31.0 °C
+    w.render(0.5);
+    w.feed(0x302, t302, 6, 1.0);
+    w.feed(0x2CA, t2ca, 8, 1.0);
+    CHECK(!w.dirty());
+    CHECK(w.due(1.0));
+    std::string txt = w.render(1.0);
+    CHECK(txt.find("0x302 f5f703888d53 1.000") != std::string::npos);
+    CHECK(txt.find("0x2ca 62f48e008e7fffff 1.000") != std::string::npos);
+    const uint8_t t302b[6] = {0x27, 0xf7, 0x03, 0x88, 0x8d, 0x59};  // pressure changed only
+    w.feed(0x302, t302b, 6, 1.1);
+    CHECK(!w.due(1.2));                                     // no 10 Hz rewrite for the pressure
+    CHECK(w.due(1.6));
+  }
+
   std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
   return failures ? 1 : 0;
 }
