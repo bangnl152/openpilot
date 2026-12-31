@@ -217,9 +217,12 @@ void Sender::tick(double now, Io &io) {
 
 void StateWatch::feed(uint32_t addr, const uint8_t *dat, size_t len, double now) {
   Seen *seen = addr == 0x300 ? &s300_ : addr == 0x310 ? &s310_ : addr == 0x3F7 ? &s3f7_
-             : addr == 0x1A1 ? &s1a1_ : addr == 0xD9 ? &sd9_ : nullptr;
+             : addr == 0x1A1 ? &s1a1_ : addr == 0xD9 ? &sd9_ : addr == 0x302 ? &s302_ : addr == 0x2CA ? &s2ca_
+             : nullptr;
   if (seen == nullptr) return;
-  if (addr == 0x1A1 || addr == 0xD9) {  // 50 / 25 Hz: keep the latest, rewrite the file at most every kSoftPeriod
+  if (addr == 0x1A1 || addr == 0xD9 || addr == 0x302 || addr == 0x2CA) {
+    // 50 / 25 / 1 / 10 Hz, and 0x302 carries a pressure that changes every frame: keep the latest, rewrite the
+    // file at most every kSoftPeriod
     seen->dat.assign(dat, dat + len);
     seen->t = now;
     soft_ = true;
@@ -261,7 +264,8 @@ std::string StateWatch::render(double now) {
   std::snprintf(line, sizeof(line), "t %.3f\n", now);
   out += line;
   const std::pair<const char *, const Seen *> all[] = {{"0x300", &s300_}, {"0x310", &s310_}, {"0x3f7", &s3f7_},
-                                                       {"0x1a1", &s1a1_}, {"0xd9", &sd9_}};
+                                                       {"0x1a1", &s1a1_}, {"0xd9", &sd9_},
+                                                       {"0x302", &s302_}, {"0x2ca", &s2ca_}};
   for (const auto &[name, seen] : all) {
     if (seen->t < 0) continue;
     std::snprintf(line, sizeof(line), "%s %s %.3f\n", name, hex(seen->dat).c_str(), seen->t);

@@ -74,6 +74,8 @@ private:
 //   0x1a1 <hex> <t>  0xd9 <hex> <t>       speed ((b2 << 8 | b3) / 64 km/h) and gear (b4: 0 P, 1 R, 3 D), decoded
 //                                         30/12 from rlogs against carState; scripts use them instead of a carState
 //                                         socket (carState already has the 15 readers msgq allows)
+//   0x302 <hex> <t>  0x2ca <hex> <t>      temperatures, b * 0.5 - 40 °C (0xFF = not valid yet), decoded 31/12 from
+//                                         rlogs: 0x302 (1 Hz, climate) b3 cabin, b4 outside; 0x2CA (10 Hz) b2 outside
 //   press <seq> <t> <byte>.<bit>          rising edges of bytes 2..7 of 0x3F7, the last kPressRing, oldest first
 // seq only grows, so a reader takes the presses with a seq above the last one it saw. Which bit is which button is
 // up to the reader (OK = 7.5); new buttons need no rebuild of pandad.
@@ -81,10 +83,11 @@ class StateWatch {
 public:
   static constexpr size_t kPressRing = 16;
 
-  static constexpr double kSoftPeriod = 0.5;  // s between rewrites for speed / gear alone
+  static constexpr double kSoftPeriod = 0.5;  // s between rewrites for speed / gear / temperatures alone
 
   static bool wanted(uint32_t addr) {
-    return addr == 0x300 || addr == 0x310 || addr == 0x3F7 || addr == 0x1A1 || addr == 0xD9;
+    return addr == 0x300 || addr == 0x310 || addr == 0x3F7 || addr == 0x1A1 || addr == 0xD9 ||
+           addr == 0x302 || addr == 0x2CA;
   }
   void feed(uint32_t addr, const uint8_t *dat, size_t len, double now);
   bool dirty() const { return dirty_; }
@@ -95,7 +98,7 @@ public:
 private:
   struct Seen { std::vector<uint8_t> dat; double t = -1.0; };
   struct Press { uint64_t seq; double t; int byte; int bit; };
-  Seen s300_, s310_, s3f7_, s1a1_, sd9_;
+  Seen s300_, s310_, s3f7_, s1a1_, sd9_, s302_, s2ca_;
   std::deque<Press> presses_;
   uint64_t seq_ = 0;
   bool dirty_ = false;
