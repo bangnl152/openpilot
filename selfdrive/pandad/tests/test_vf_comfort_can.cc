@@ -178,6 +178,28 @@ int main() {
     CHECK(w.due(1.6));                                      // a climate change: at once
   }
 
+  // --- 0x406 seat cooling (whole state: all four seats in one frame) ---
+  {
+    std::string why;
+    CHECK(validate(F(0x406, {0xc0, 0xc0, 0xc2, 0xc0}), &why));   // driver 2, others off
+    CHECK(validate(F(0x406, {0xc0, 0xc0, 0xd2, 0xc9}), &why));   // driver 2, passenger 2, rear left 1, rear right 1
+    CHECK(validate(F(0x406, {0xc0, 0xc0, 0xc0, 0xc0}), &why));   // all off
+    CHECK(!validate(F(0x406, {0xc0, 0xc0, 0xc4, 0xc0}), &why));  // level 4
+    std::printf("refused seat 4: %s\n", why.c_str());
+    CHECK(!validate(F(0x406, {0xc0, 0xc0, 0x02, 0xc0}), &why));  // top bits not 11
+    std::printf("refused 0x406 b2=02: %s\n", why.c_str());
+    CHECK(!validate(F(0x406, {0xc1, 0xc0, 0xc2, 0xc0}), &why));  // b0 not C0 (heating? never sent)
+    CHECK(!validate(F(0x406, {0xc0, 0xc0, 0xc2}), &why));        // 3 bytes
+    std::printf("describe: %s\n", describe(F(0x406, {0xc0, 0xc0, 0xc2, 0xc0})).c_str());
+    StateWatch w;
+    CHECK(StateWatch::wanted(0x419) && StateWatch::wanted(0x41A));
+    const uint8_t s419[2] = {0x00, 0x02};
+    w.render(0.5);
+    w.feed(0x419, s419, 2, 1.0);
+    CHECK(w.due(1.0));                                      // a seat change: at once
+    CHECK(w.render(1.0).find("0x419 0002 1.000") != std::string::npos);
+  }
+
   // --- StateWatch: temperatures (0x302 cabin/outside, 0x2CA outside) are soft too ---
   {
     StateWatch w;
