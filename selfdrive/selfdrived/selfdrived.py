@@ -18,6 +18,7 @@ from openpilot.selfdrive.car.car_specific import CarSpecificEvents
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 from openpilot.selfdrive.selfdrived.events import Events, ET
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
+from openpilot.selfdrive.selfdrived.vf_comfort_grace import ComfortTxGrace
 from openpilot.selfdrive.selfdrived.state import StateMachine
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
 
@@ -149,6 +150,7 @@ class SelfdriveD(CruiseHelper):
     self.enabled = False
     self.active = False
     self.mismatch_counter = 0
+    self.comfort_grace = ComfortTxGrace()
     self.cruise_mismatch_counter = 0
     self.last_steering_pressed_frame = 0
     self.distance_traveled = 0
@@ -402,7 +404,9 @@ class SelfdriveD(CruiseHelper):
                           pandaState.safetyParam != self.CP.safetyConfigs[i].safetyParam or \
                           pandaState.alternativeExperience != self.CP.alternativeExperience
       else:
-        safety_mismatch = pandaState.safetyModel not in IGNORED_SAFETY_MODES
+        # VinFast: the red panda on allOutput for <= 1 s is pandad sending a climate frame (vf_comfort_grace.py)
+        graced = self.comfort_grace.tolerated(i, pandaState.safetyModel)
+        safety_mismatch = pandaState.safetyModel not in IGNORED_SAFETY_MODES and not graced
 
       # safety mismatch allows some time for pandad to set the safety mode and publish it back from panda
       if (safety_mismatch and self.sm.frame*DT_CTRL > 10.) or pandaState.safetyRxChecksInvalid or self.mismatch_counter >= 200:
