@@ -96,17 +96,12 @@ public:
   // time to rewrite the file: something changed, or only speed / gear and kSoftPeriod has passed
   bool due(double now) const { return dirty_ || (soft_ && now - last_write_ >= kSoftPeriod); }
   std::string render(double now);  // the file's text; clears dirty
-  // openpilot's state at 10 Hz (pandad's SubMaster): Full (selfdriveState.enabled) and MADS steering
-  // (selfdriveStateSP.mads.active), so vf9-comma-tools needs no socket of its own (msgq readers, 30/12)
-  void set_engaged(bool full, bool mads, double now);
 
 private:
   struct Seen { std::vector<uint8_t> dat; double t = -1.0; };
   struct Press { uint64_t seq; double t; int byte; int bit; };
   Seen s300_, s310_, s3f7_, s1a1_, sd9_, s302_, s2ca_, s419_, s41a_;
   std::deque<Press> presses_;
-  int full_ = -1, mads_ = -1;
-  double eng_t_ = -1.0;
   uint64_t seq_ = 0;
   bool dirty_ = false;
   bool soft_ = false;
