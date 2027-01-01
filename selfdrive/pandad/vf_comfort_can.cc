@@ -276,14 +276,6 @@ void StateWatch::feed(uint32_t addr, const uint8_t *dat, size_t len, double now)
   seen->t = now;
 }
 
-void StateWatch::set_engaged(bool full, bool mads, double now) {
-  if ((int)full != full_ || (int)mads != mads_) dirty_ = true;  // a change: at once
-  else soft_ = true;                                             // same: keep the time fresh, every kSoftPeriod
-  full_ = full;
-  mads_ = mads;
-  eng_t_ = now;
-}
-
 std::string StateWatch::render(double now) {
   auto hex = [](const std::vector<uint8_t> &d) {
     std::string out;
@@ -302,10 +294,6 @@ std::string StateWatch::render(double now) {
   for (const auto &[name, seen] : all) {
     if (seen->t < 0) continue;
     std::snprintf(line, sizeof(line), "%s %s %.3f\n", name, hex(seen->dat).c_str(), seen->t);
-    out += line;
-  }
-  if (eng_t_ >= 0) {
-    std::snprintf(line, sizeof(line), "eng %d %d %.3f\n", full_, mads_, eng_t_);
     out += line;
   }
   for (const auto &p : presses_) {

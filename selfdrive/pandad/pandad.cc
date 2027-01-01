@@ -662,11 +662,6 @@ void pandad_run(std::vector<Panda *> &pandas) {
       sm.update(0);
       engaged = sm.allAliveAndValid({"selfdriveState"}) && sm["selfdriveState"].getSelfdriveState().getEnabled();
       engaged_mads = process_mads_heartbeat(&sm);
-      if (comfort_panda != nullptr) {
-        const bool mads_active = sm.allAliveAndValid({"selfdriveStateSP"}) &&
-                                 sm["selfdriveStateSP"].getSelfdriveStateSP().getMads().getActive();
-        comfort_watch.set_engaged(engaged, mads_active, nanos_since_boot() * 1e-9);
-      }
       const bool params_is_onroad = params.getBool("IsOnroad");
       const bool stack_started = sm.allAliveAndValid({"deviceState"}) && sm["deviceState"].getDeviceState().getStarted();
       always_offroad = panda_safety.getOffroadMode();

@@ -178,25 +178,6 @@ int main() {
     CHECK(w.due(1.6));                                      // a climate change: at once
   }
 
-  // --- StateWatch: openpilot engaged (Full / MADS) for vf9-comma-tools, no socket there ---
-  {
-    StateWatch w;
-    w.render(0.5);
-    CHECK(w.render(0.6).find("eng ") == std::string::npos);  // not told yet: no line
-    w.set_engaged(false, false, 1.0);
-    CHECK(w.due(1.0));                                      // first state: at once
-    CHECK(w.render(1.0).find("eng 0 0 1.000") != std::string::npos);
-    w.set_engaged(false, false, 1.1);
-    CHECK(!w.due(1.2));                                     // same state: only every kSoftPeriod
-    CHECK(w.due(1.55));
-    w.render(1.55);
-    w.set_engaged(false, true, 1.6);                        // MADS on
-    CHECK(w.due(1.6));
-    CHECK(w.render(1.6).find("eng 0 1 1.600") != std::string::npos);
-    w.set_engaged(true, true, 2.0);                         // Full
-    CHECK(w.render(2.0).find("eng 1 1 2.000") != std::string::npos);
-  }
-
   // --- 0x406 seat cooling (whole state: all four seats in one frame) ---
   {
     std::string why;
