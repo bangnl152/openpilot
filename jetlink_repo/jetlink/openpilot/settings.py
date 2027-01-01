@@ -140,6 +140,27 @@ class Settings:
     return out
 
 
+# vf: over the LAN cable, frames as UDP datagrams (a lost piece is one held
+# frame, not a TCP retransmit stall) and the early warp (ahead.AheadWarp) on
+# top of them, as over a phone's cable. Needs the Jetson's server to offer
+# datagrams (JETLINK_DATAGRAMS_ANY_PEER=1). On unless this file says 0.
+LAN_AHEAD_FILES = (Path('/data/qmpilot/JetlinkLanAhead'), Path('/persist/qmpilot/JetlinkLanAhead'))
+
+
+def lan_ahead(files=None) -> bool:
+  """The LAN datagrams / early warp switch: on unless the first readable file says 0."""
+  for f in LAN_AHEAD_FILES if files is None else files:
+    try:
+      text = Path(f).read_text(encoding='utf-8').strip().lower()
+    except (OSError, UnicodeDecodeError):
+      continue
+    if text in ('0', 'false'):
+      return False
+    if text in ('1', 'true'):
+      return True
+  return True
+
+
 def dial_configured() -> str | None:
   """What DIAL_FILE says, or None when it names nothing."""
   try:

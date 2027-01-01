@@ -144,6 +144,21 @@ class DialingThePhone(OpenpilotTest):
     assert dial.call_args.kwargs['timeout'] == link.DIAL_TIMEOUT
     assert self.link.client is None
 
+  def test_datagrams_over_the_lan_by_default(self):
+    # vf: the LAN switch on (no file): datagrams if the server offers them
+    client = self.link.open()
+    self.srv.accept()[0].close()
+    assert client.allow_datagrams is True
+    assert self.op.log.has('datagrams + early warp allowed')
+
+  def test_the_lan_switch_off_keeps_tcp(self):
+    from jetlink.openpilot import settings
+    settings.LAN_AHEAD_FILES[0].write_text('0')
+    client = self.link.open()
+    self.srv.accept()[0].close()
+    assert client.allow_datagrams is False
+    assert not self.op.log.has('datagrams + early warp allowed')
+
   def test_a_dead_client_is_dialed_again(self):
     first = self.link.open()
     self.srv.accept()[0].close()

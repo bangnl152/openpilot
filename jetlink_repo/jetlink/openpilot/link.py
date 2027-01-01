@@ -131,7 +131,11 @@ class Link:
       self._tune(host)
       self.client = JetlinkClient.open_tcp(host, port, connect_timeout=DIAL_TIMEOUT, deadline=FRAME_TIMEOUT,
                                            name=self.name)
-      self.log.warning("jetlink: dialed the phone at %s:%d over LAN", host, port)
+      # vf: datagrams over the cable only with the LAN switch on (settings.lan_ahead)
+      from jetlink.openpilot.settings import lan_ahead
+      self.client.allow_datagrams = lan_ahead()
+      self.log.warning("jetlink: dialed the phone at %s:%d over LAN%s", host, port,
+                       " (datagrams + early warp allowed)" if self.client.allow_datagrams else "")
     elif self.client is None:
       from jetlink.comma import lending
       self.client = connect(self.log, name=self.name, loan=self._borrow(deadline),

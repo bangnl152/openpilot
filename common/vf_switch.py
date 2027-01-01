@@ -56,3 +56,16 @@ def comfort_can_enabled() -> bool:
 
 def set_comfort_can(on: bool) -> None:
   set_switch(COMFORT_CAN, on)
+
+
+# Jetlink over the LAN cable: frames as UDP datagrams + early warp (jetlink settings.lan_ahead).
+# On unless set to 0; takes effect at the next drive (modeld reads it when it dials).
+JETLINK_LAN_AHEAD = "JetlinkLanAhead"
+
+
+def jetlink_lan_ahead_enabled() -> bool:
+  return switch_enabled(JETLINK_LAN_AHEAD, True)
+
+
+def set_jetlink_lan_ahead(on: bool) -> None:
+  set_switch(JETLINK_LAN_AHEAD, on)

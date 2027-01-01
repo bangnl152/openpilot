@@ -1531,6 +1531,20 @@ class AnyForkTest(OpenpilotTest):
         s.run({}, {}, {})
         self.assertIs(joining.JetlinkModelState.call_args.kwargs['rules'], rules)
 
+  def test_the_lan_switch_prepares_the_early_warp(self):
+    # vf: over the LAN cable the cameras for the early warp are prepared only with the switch on
+    from jetlink.openpilot import ahead, settings
+    self.op.set_mode('wifi')
+    for on in (False, True):
+      with self.subTest(on=on):
+        settings.LAN_AHEAD_FILES[0].write_text('1' if on else '0')
+        with mock.patch.object(ahead, 'prepare', return_value=None) as prep:
+          s = joining.join(self.parts, 1928, 1208, fakes.SHAPES[0]()[0])
+          self.addCleanup(JoiningBase._close, s)
+          self.assertTrue(wait_for(lambda: link.open_link.called))
+          self.assertEqual(prep.called, on)
+        link.open_link.reset_mock()
+
   def test_every_small_model_shape_is_reset_in_place(self):
     for shape in fakes.SHAPES:
       with self.subTest(shape.__name__):
