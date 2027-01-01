@@ -51,6 +51,8 @@ def no_dial_file(monkeypatch, tmp_path_factory):
   from jetlink.openpilot import settings
   d = tmp_path_factory.mktemp('dial')
   monkeypatch.setattr(settings, 'DIAL_FILE', d / 'jetlink_tcp_server')
+  # vf: the LAN datagrams / early warp switch, off unless a test writes it
+  monkeypatch.setattr(settings, 'LAN_AHEAD_FILES', (d / 'JetlinkLanAhead',))
   # no beacons and no hotspot gateway unless a test says so: never the
   # machine's own network, nor a wait for beacons that cannot come
   from jetlink.openpilot import discovery

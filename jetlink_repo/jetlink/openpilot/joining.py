@@ -1011,8 +1011,10 @@ def join(parts, cam_w: int, cam_h: int, small) -> JoiningModelState:
       link.close()
       raise
     from jetlink.openpilot import ahead
-    # over Wi-Fi no frame goes ahead (TcpTransport.frames_ahead): no cameras, no learning frames
-    cameras = None if link.dial is not None else ahead.prepare(op, warp, parts.log)
+    # over Wi-Fi no frame goes ahead (TcpTransport.frames_ahead): no cameras, no learning frames.
+    # vf: over the LAN cable with the switch on it can (datagrams), so prepare them there too
+    from jetlink.openpilot.settings import lan_ahead
+    cameras = None if link.dial is not None and not lan_ahead() else ahead.prepare(op, warp, parts.log)
     ready.update(warp=warp, geometry=geometry, cameras=cameras)
 
   def build(client, spec):
