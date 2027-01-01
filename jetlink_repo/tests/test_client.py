@@ -287,6 +287,19 @@ class FramesAsDatagrams(FramesInFlight):
     self.lose(1)
     self.assertEqual(self.peer.recv(timeout=2.0).msg_type, P.Msg.INFER_REQ)
 
+  def test_off_the_cable_datagrams_only_when_told(self):
+    # vf: a Jetson on the LAN cable is not the phone's cable; the LAN switch
+    # (Link.open sets datagrams_off_cable) lets the offer in anyway
+    with mock.patch.object(TcpTransport, 'on_the_cable', return_value=False):
+      self.greet(**self.offer())
+      self.assertFalse(self.client.t.datagrams)
+      self.client.t.datagrams_off_cable = True
+      self.greet(**self.offer())
+      self.assertTrue(self.client.t.datagrams)
+      seq = self.lose(3)
+      got_seq, _ = self.take_frame()
+      self.assertEqual(got_seq, seq)
+
   def test_a_lost_frame_is_taken_out_of_flight_by_the_next_reply(self):
     self.greet(**self.offer())
     first = self.lose(1)

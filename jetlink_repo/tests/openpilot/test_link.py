@@ -149,6 +149,7 @@ class DialingThePhone(OpenpilotTest):
     client = self.link.open()
     self.srv.accept()[0].close()
     assert client.allow_datagrams is True
+    assert client.t.datagrams_off_cable is True
     assert self.op.log.has('datagrams + early warp allowed')
 
   def test_the_lan_switch_off_keeps_tcp(self):
@@ -157,6 +158,7 @@ class DialingThePhone(OpenpilotTest):
     client = self.link.open()
     self.srv.accept()[0].close()
     assert client.allow_datagrams is False
+    assert client.t.datagrams_off_cable is False
     assert not self.op.log.has('datagrams + early warp allowed')
 
   def test_a_dead_client_is_dialed_again(self):
