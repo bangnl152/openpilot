@@ -134,6 +134,8 @@ class Link:
       # vf: datagrams over the cable only with the LAN switch on (settings.lan_ahead)
       from jetlink.openpilot.settings import lan_ahead
       self.client.allow_datagrams = lan_ahead()
+      # the transport takes them only on a phone's cable unless told (TcpTransport.use_datagrams)
+      self.client.t.datagrams_off_cable = self.client.allow_datagrams
       self.log.warning("jetlink: dialed the phone at %s:%d over LAN%s", host, port,
                        " (datagrams + early warp allowed)" if self.client.allow_datagrams else "")
     elif self.client is None:

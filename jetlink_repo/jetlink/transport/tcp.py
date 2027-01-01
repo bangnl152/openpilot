@@ -41,6 +41,9 @@ class TcpTransport(StreamTransport):
     self.sock = sock
     self._timeout: float | None = -1.0  # force the first settimeout
     self._cable: bool | None = None     # on_the_cable(), once asked
+    # vf: frame datagrams off a phone's cable too: a Jetson on the comma's LAN
+    # cable (settings.lan_ahead, set by Link.open before the hello)
+    self.datagrams_off_cable = False
     _tune(sock)
     # (socket connected to the server's frame port, its token); see use_datagrams
     self._udp: tuple[socket.socket, int] | None = None
@@ -91,7 +94,7 @@ class TcpTransport(StreamTransport):
     cable a lost datagram has more than a USB link between it and the phone.
     Blocking: the 4 MB send buffer takes a frame whole."""
     self.stop_datagrams()
-    if not self.on_the_cable():
+    if not (self.on_the_cable() or self.datagrams_off_cable):
       return False
     try:
       udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
