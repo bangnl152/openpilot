@@ -154,9 +154,14 @@ class ModularAssistiveDrivingSystem:
     # Therefore we allow a mismatch for two samples, then we trigger the disengagement.
     if not self.active or self.selfdrive.enabled:
       self.lateral_mismatch_counter = 0
-    elif any(not ps.controlsAllowedLateral for ps in self.selfdrive.sm['pandaStates']
-             if ps.safetyModel not in IGNORED_SAFETY_MODES):
+    elif any(not ps.controlsAllowedLateral for i, ps in enumerate(self.selfdrive.sm['pandaStates'])
+             if ps.safetyModel not in IGNORED_SAFETY_MODES and not self._comfort_excused(i, ps)):
       self.lateral_mismatch_counter += 1
+
+  def _comfort_excused(self, i, ps) -> bool:
+    """VinFast: the red panda on allOutput while pandad sends a climate frame (selfdrive/selfdrived/vf_comfort_grace.py)."""
+    grace = getattr(self.selfdrive, "comfort_grace", None)
+    return grace is not None and grace.excused(i, ps, len(self.selfdrive.CP.safetyConfigs))
 
   def update_events(self, CS: structs.CarState):
     if not self.selfdrive.enabled and self.enabled:
