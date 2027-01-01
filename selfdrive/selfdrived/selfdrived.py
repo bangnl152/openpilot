@@ -594,10 +594,8 @@ class SelfdriveD(CruiseHelper):
       self.mismatch_counter = 0
 
     # All pandas not in silent mode must have controlsAllowed when openpilot is enabled
-    # VinFast: not the red panda while it sends a climate frame (vf_comfort_grace.py)
-    n_configs = len(self.CP.safetyConfigs)
-    if self.enabled and any(not ps.controlsAllowed for i, ps in enumerate(self.sm['pandaStates'])
-           if ps.safetyModel not in IGNORED_SAFETY_MODES and not self.comfort_grace.excused(i, ps, n_configs)):
+    if self.enabled and any(not ps.controlsAllowed for ps in self.sm['pandaStates']
+           if ps.safetyModel not in IGNORED_SAFETY_MODES):
       self.mismatch_counter += 1
 
     return CS
