@@ -5,6 +5,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N
 from openpilot.common.pid import PIDController
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.vf_limo_stop import VfLimoStop
+from openpilot.selfdrive.controls.lib.vf_limo_start import VfLimoRelease, grade_of
 
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 
@@ -59,6 +60,9 @@ class LongControl:
     self.last_output_accel = 0.0
     # VinFast: ease the brake off as the car rolls to a stop, then hold (see vf_limo_stop)
     self.vf_limo = VfLimoStop(DT_CTRL) if CP.brand == "vinfast" else None
+    # VinFast: ease the standstill hold off and a light startAccel (see vf_limo_start, switch, off by default)
+    self.vf_release = VfLimoRelease(DT_CTRL) if CP.brand == "vinfast" else None
+    self.vf_pitch = None  # calibrated pitch, set by controlsd each frame
 
   def reset(self):
     self.pid.reset()
@@ -73,10 +77,23 @@ class LongControl:
                                                        CS.cruiseState.standstill)
     if self.vf_limo is not None and self.long_control_state != LongCtrlState.stopping:
       self.vf_limo.reset()
+    grade = grade_of(self.vf_pitch)
+    if self.vf_release is not None:
+      self.vf_release.poll()
+      if self.long_control_state != LongCtrlState.stopping:
+        self.vf_release.reset()
+    release = None
+    if self.vf_release is not None and self.long_control_state == LongCtrlState.stopping:
+      release = self.vf_release.hold(self.last_output_accel, should_stop=should_stop, standstill=CS.standstill,
+                                     grade=grade, stop_accel=self.CP.stopAccel)
 
     if self.long_control_state == LongCtrlState.off:
       self.reset()
       output_accel = 0.
+
+    elif release is not None:
+      output_accel = release
+      self.reset()
 
     elif self.long_control_state == LongCtrlState.stopping and self.vf_limo is not None:
       output_accel = self.vf_limo.update(self.last_output_accel, a_target, v_ego=CS.vEgo, standstill=CS.standstill,
@@ -92,6 +109,8 @@ class LongControl:
 
     elif self.long_control_state == LongCtrlState.starting:
       output_accel = self.CP.startAccel
+      if self.vf_release is not None:
+        output_accel = self.vf_release.start_accel(output_accel, grade)
       self.reset()
 
     else:  # LongCtrlState.pid
