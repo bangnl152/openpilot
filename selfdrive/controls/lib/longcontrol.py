@@ -4,6 +4,7 @@ from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N
 from openpilot.common.pid import PIDController
 from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.selfdrive.controls.lib.vf_limo_stop import VfLimoStop
 
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 
@@ -56,6 +57,8 @@ class LongControl:
                              (CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV),
                              rate=1 / DT_CTRL)
     self.last_output_accel = 0.0
+    # VinFast: ease the brake off as the car rolls to a stop, then hold (see vf_limo_stop)
+    self.vf_limo = VfLimoStop(DT_CTRL) if CP.brand == "vinfast" else None
 
   def reset(self):
     self.pid.reset()
@@ -68,9 +71,17 @@ class LongControl:
     self.long_control_state = long_control_state_trans(self.CP, self.CP_SP, active, self.long_control_state, CS.vEgo,
                                                        should_stop, CS.brakePressed,
                                                        CS.cruiseState.standstill)
+    if self.vf_limo is not None and self.long_control_state != LongCtrlState.stopping:
+      self.vf_limo.reset()
+
     if self.long_control_state == LongCtrlState.off:
       self.reset()
       output_accel = 0.
+
+    elif self.long_control_state == LongCtrlState.stopping and self.vf_limo is not None:
+      output_accel = self.vf_limo.update(self.last_output_accel, a_target, v_ego=CS.vEgo, standstill=CS.standstill,
+                                         stop_accel=self.CP.stopAccel, stopping_decel_rate=self.CP.stoppingDecelRate)
+      self.reset()
 
     elif self.long_control_state == LongCtrlState.stopping:
       output_accel = self.last_output_accel
