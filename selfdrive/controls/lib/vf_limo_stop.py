@@ -15,72 +15,34 @@ moving at a bounded jerk, so it arrives at the stop on a light brake. Once
 standstill, ramp to stopAccel as stock does, to hold. An urgent plan (harder than
 URGENT) or a roll that does not end in time goes straight back to stock.
 
-Soft end (switch "VinFast - Soft stop end", /data/qmpilot/VfLimoStopSoft, on unless 0):
-- The last metres took longer than MAX_ROLL_S in both logged limo stops (3.53 s at 16:52:41
-  19/12, 2.96 s at 16:33:31 29/12, VN time), so the stock ramp came back just before the car
-  stood: -0.76 and -0.49 at the stop, the car dipped and rocked back (0.60 / 0.44 m/s² on the
-  IMU). The soft end allows SOFT_MAX_ROLL_S.
-- The lightest brake also eases with speed, to SOFT_LIGHT under SOFT_V[0], as the owner does
-  (13:48:00 02/01: -0.12 over the last 0.5 s, 0.21 m/s² of rock, jerk 0.6).
-A roll still not over after SOFT_MAX_ROLL_S goes back to stock as before.
+The last metres can take a while: 3.53 s at 16:52:41 19/12 and 2.96 s at 16:33:31 29/12
+(VN time). With a 2.5 s limit the stock ramp came back just before the car stood: -0.76 and
+-0.49 at the stop, 0.60 / 0.44 m/s² of dip and rock on the IMU. So MAX_ROLL_S is 4.5 s, and
+the lightest brake eases with speed, from ROLL_LIGHT above LIGHT_V[1] to END_LIGHT under
+LIGHT_V[0], as the owner does (13:48:00 02/01: -0.12 over the last 0.5 s, 0.21 m/s² of rock).
 """
-import os
-from pathlib import Path
 
 ROLL_V = 0.02         # [m/s] under this, or standstill, the car has stopped
-ROLL_LIGHT = -0.2     # [m/s²] lightest brake asked while rolling, so it still stops
+ROLL_LIGHT = -0.2     # [m/s²] lightest brake asked while rolling above LIGHT_V[1]
 URGENT = -0.8         # [m/s²] a plan harder than this is followed as is
 JERK = 1.0            # [m/s³] how fast the rolling brake may change
-MAX_ROLL_S = 2.5      # [s] a stop still rolling after this falls back to stock
-SOFT_MAX_ROLL_S = 4.5  # [s] the same with the soft end
-SOFT_LIGHT = -0.12     # [m/s²] lightest brake at the very end with the soft end
-SOFT_V = (0.1, 0.4)    # [m/s] ROLL_LIGHT above SOFT_V[1], SOFT_LIGHT under SOFT_V[0]
-
-PARAM = "VfLimoStopSoft"
-STORE_DIRS = (Path("/data/qmpilot"), Path("/persist/qmpilot"))
-CHECK_S = 1.0
-
-
-def soft_end_enabled() -> bool:
-  """Default ON. The first readable 0/1 wins."""
-  for d in STORE_DIRS:
-    try:
-      text = (d / PARAM).read_text(encoding="utf-8").strip().lower()
-    except OSError:
-      continue
-    if text in ("0", "false"):
-      return False
-    if text in ("1", "true"):
-      return True
-  return True
-
-
-def set_soft_end(on: bool) -> None:
-  for d in STORE_DIRS:
-    try:
-      d.mkdir(parents=True, exist_ok=True)
-      tmp = d / (PARAM + ".tmp")
-      tmp.write_text("1" if on else "0", encoding="utf-8")
-      os.replace(tmp, d / PARAM)
-    except OSError:
-      pass
+MAX_ROLL_S = 4.5      # [s] a stop still rolling after this falls back to stock
+END_LIGHT = -0.12     # [m/s²] lightest brake at the very end, so it still stops
+LIGHT_V = (0.1, 0.4)  # [m/s] END_LIGHT under LIGHT_V[0], ROLL_LIGHT above LIGHT_V[1]
 
 
 def light_brake(v_ego: float) -> float:
-  lo, hi = SOFT_V
+  lo, hi = LIGHT_V
   if v_ego >= hi:
     return ROLL_LIGHT
   if v_ego <= lo:
-    return SOFT_LIGHT
-  return SOFT_LIGHT + (ROLL_LIGHT - SOFT_LIGHT) * (v_ego - lo) / (hi - lo)
+    return END_LIGHT
+  return END_LIGHT + (ROLL_LIGHT - END_LIGHT) * (v_ego - lo) / (hi - lo)
 
 
 class VfLimoStop:
   def __init__(self, dt: float):
     self.dt = dt
-    self.soft = soft_end_enabled()
-    self._check = 0
-    self._every = max(1, round(CHECK_S / dt))
     self.reset()
 
   def reset(self):
@@ -90,20 +52,14 @@ class VfLimoStop:
   def update(self, last_output: float, a_target: float, *, v_ego: float, standstill: bool,
              stop_accel: float, stopping_decel_rate: float) -> float:
     """Output for one frame of longcontrol's stopping state."""
-    self._check += 1
-    if self._check >= self._every:
-      self._check = 0
-      self.soft = soft_end_enabled()
     rolling = not standstill and v_ego > ROLL_V
     if not rolling:
       self.held = True
     else:
       self.rolled += self.dt
 
-    max_roll = SOFT_MAX_ROLL_S if self.soft else MAX_ROLL_S
-    light = light_brake(v_ego) if self.soft else ROLL_LIGHT
-    if rolling and not self.held and self.rolled <= max_roll and a_target >= URGENT:
-      target = min(a_target, light, 0.0)
+    if rolling and not self.held and self.rolled <= MAX_ROLL_S and a_target >= URGENT:
+      target = min(a_target, light_brake(v_ego), 0.0)
       step = JERK * self.dt
       return float(min(max(target, last_output - step), last_output + step, 0.0))
 

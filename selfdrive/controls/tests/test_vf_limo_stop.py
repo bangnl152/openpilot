@@ -6,11 +6,6 @@ import pytest
 from openpilot.selfdrive.controls.lib import vf_limo_stop as LS
 from openpilot.selfdrive.controls.lib.vf_limo_stop import JERK, ROLL_LIGHT, VfLimoStop, light_brake
 
-
-@pytest.fixture(autouse=True)
-def _store(tmp_path, monkeypatch):
-  monkeypatch.setattr(LS, "STORE_DIRS", (tmp_path,))   # no file: soft end on (default)
-
 DT = 0.02          # rows below are 50 Hz
 STOP_ACCEL = -1.4
 RATE = 0.56
@@ -282,7 +277,7 @@ def test_urgent_plan_is_followed():
 def test_long_roll_falls_back_to_stock():
   f = VfLimoStop(DT)
   last = -0.3
-  for _ in range(int((LS.SOFT_MAX_ROLL_S + 1.5) / DT)):
+  for _ in range(int((LS.MAX_ROLL_S + 1.5) / DT)):
     last = f.update(last, -0.1, v_ego=0.3, standstill=False, stop_accel=STOP_ACCEL, stopping_decel_rate=RATE)
   assert last < -0.6
 
@@ -305,29 +300,15 @@ def _roll(f, secs, v0, v1, a=-0.05):
   return np.array(out)
 
 
-def test_soft_end_reaches_the_stop_on_the_owner_brake():
+def test_long_end_reaches_the_stop_on_the_owner_brake():
   # 16:33:31 29/12: 2.96 s from stopping to the stop; the old 2.5 s limit brought back the ramp (-0.49 at the stop)
   out = _roll(VfLimoStop(DT), 2.96, 0.52, 0.05)
-  assert out[-1] == pytest.approx(LS.SOFT_LIGHT, abs=0.02)
+  assert out[-1] == pytest.approx(LS.END_LIGHT, abs=0.02)
   assert np.all(np.diff(out[-int(1.0 / DT):]) >= -1e-9)      # no brake growing at the end
-
-
-def test_soft_end_off_is_the_old_limo_stop(tmp_path):
-  LS.set_soft_end(False)
-  f = VfLimoStop(DT)
-  assert not f.soft
-  out = _roll(f, 2.96, 0.52, 0.05)
-  assert out[-1] < -0.35                                      # the old fallback at 2.5 s, as on the car
-  assert out[int(2.0 / DT)] == pytest.approx(ROLL_LIGHT, abs=0.02)
 
 
 def test_light_brake_band():
   assert light_brake(1.0) == ROLL_LIGHT
-  assert light_brake(0.05) == LS.SOFT_LIGHT
-  assert light_brake(0.25) == pytest.approx((LS.SOFT_LIGHT + ROLL_LIGHT) / 2)
+  assert light_brake(0.05) == LS.END_LIGHT
+  assert light_brake(0.25) == pytest.approx((LS.END_LIGHT + ROLL_LIGHT) / 2)
 
-
-def test_switch_read_back(tmp_path):
-  assert LS.soft_end_enabled()
-  LS.set_soft_end(False)
-  assert not LS.soft_end_enabled()
