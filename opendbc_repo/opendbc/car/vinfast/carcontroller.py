@@ -41,6 +41,7 @@ sys.modules[__name__] = _mod
 # → VinFastReengage turns it off; the car then waits for Resume at every stop.
 from pathlib import Path as _Path
 
+from opendbc.car.vinfast import steer_torque
 from opendbc.car.vinfast.reengage import LEAD_CLASS_CLOSING, LEAD_CLASS_CRITICAL, VinFastReengage
 
 # VF6 / VF7 Plus / VF8 Plus share the FCAM InfoCAN leads and the hybrid ACC path.
@@ -172,8 +173,26 @@ class CarController:
     self._leave_far_drel = LEAVE_FAR_DREL_M.get(fingerprint)
     self._creep_stop_latches = fingerprint in CREEP_STOP_LATCH_FINGERPRINTS
     self._stop_follow = fingerprint in STOP_FOLLOW_FINGERPRINTS
+    self._adaptive_torque = True
+
+  def _update_adaptive_torque(self, CC, CC_SP, CS):
+    try:
+      out = getattr(CS, "out", CS)
+      plan_accel, lane_change = steer_torque.hint_from_params(getattr(CC_SP, "params", None))
+      steer_torque.ADAPTIVE_TORQUE.update(
+        lat_active=bool(getattr(CC, "latActive", False)),
+        cmd_deg=float(CC.actuators.steeringAngleDeg),
+        actual_deg=float(out.steeringAngleDeg),
+        plan_accel=plan_accel,
+        lane_change=lane_change,
+        steering_pressed=bool(out.steeringPressed),
+      )
+    except (TypeError, ValueError, AttributeError):
+      steer_torque.ADAPTIVE_TORQUE.boost = 0.0
 
   def update(self, CC, CC_SP, CS, now_nanos):
+    if self._adaptive_torque:
+      self._update_adaptive_torque(CC, CC_SP, CS)
     self._reengage_enabled_check += 1
     if self._reengage_enabled_check >= 50:
       self._reengage_enabled_check = 0
@@ -243,3 +262,22 @@ class CarController:
 
   def __getattr__(self, name):
     return getattr(self._impl, name)
+
+
+# bang-vf9-c4: the class above is not what runs. sys.modules[__name__] was swapped for the
+# packaged carcontroller_impl .so before it was defined, and that .so (unchanged since
+# 7c2a2c1) was built before adaptive torque, so qmpilot 1de272e never updated the boost:
+# ADAPTIVE_TORQUE.boost stayed 0 on every car. Hook the same update into the packaged class,
+# ahead of its update(), with the same CC / CC_SP / CS. Off (the default), update() only
+# zeroes the boost and the CAN output is the packaged controller's, byte for byte.
+_PackagedCarController = _mod.CarController
+
+
+class _AdaptiveTorqueCarController(_PackagedCarController):
+  def update(self, CC, CC_SP, CS, now_nanos):
+    CarController._update_adaptive_torque(self, CC, CC_SP, CS)
+    return super().update(CC, CC_SP, CS, now_nanos)
+
+
+_AdaptiveTorqueCarController.__name__ = _AdaptiveTorqueCarController.__qualname__ = "CarController"
+_mod.CarController = _AdaptiveTorqueCarController
