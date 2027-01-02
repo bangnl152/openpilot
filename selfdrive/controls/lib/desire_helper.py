@@ -116,6 +116,10 @@ class DesireHelper:
     self.lane_turn_controller.update_lane_turn(blindspot_left=carstate.leftBlindspot, blindspot_right=carstate.rightBlindspot,
                                                left_blinker=carstate.leftBlinker, right_blinker=carstate.rightBlinker, v_ego=v_ego)
     self.lane_turn_direction = self.lane_turn_controller.get_turn_direction()
+    # Lane change from 20 km/h: while Lane Turn Desire is commanding a turn, the blinker means "turn",
+    # so no lane change (otherwise the desire flips turn <-> lane change with every blinker flash).
+    if self.vf_lc20 and self.lane_turn_direction != TurnDirection.none:
+      below_lane_change_speed = True
 
     if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX or self.alc.lane_change_set_timer == AutoLaneChangeMode.OFF:
       self.lane_change_state = LaneChangeState.off

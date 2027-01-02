@@ -88,3 +88,18 @@ def test_33_and_up_unchanged(store):
   for on in (True, False):
     vf_switch.set_lane_change_20(on)
     assert _drive(_helper(), 40.0) == LaneChangeState.preLaneChange
+
+
+def test_lane_turn_desire_wins_below_its_speed(store):
+  h = _helper()
+  h.lane_turn_controller.enabled = True
+  h.lane_turn_controller.lane_turn_value = 32 * CV.KPH_TO_MS
+  assert _drive(h, 25.0) == LaneChangeState.off
+  assert h.desire == dh.TURN_DESIRES[h.lane_turn_direction] != 0
+  assert _drive(h, 34.0) == LaneChangeState.preLaneChange
+
+
+def test_lane_turn_off_allows_lane_change(store):
+  h = _helper()
+  h.lane_turn_controller.enabled = False
+  assert _drive(h, 25.0) == LaneChangeState.preLaneChange
