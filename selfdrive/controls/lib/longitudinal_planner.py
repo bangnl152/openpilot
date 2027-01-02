@@ -19,6 +19,7 @@ from openpilot.selfdrive.controls.lib.vf_departure import DEPART_FINGERPRINTS, V
 from openpilot.selfdrive.controls.lib.vf_stop_follow import FOLLOW_FINGERPRINTS, VfStopFollow
 from openpilot.selfdrive.controls.lib.vf_brake_shaping import VfBrakeShaper, brake_floor_gain
 from openpilot.selfdrive.controls.lib.vf_cut_in import VfCutIn
+from openpilot.selfdrive.controls.lib.vf_roll_to_gap import VfRollToGap
 from openpilot.common.swaglog import cloudlog
 
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
@@ -351,6 +352,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.vf_follow = VfStopFollow(dt, CP.carFingerprint) if CP.carFingerprint in FOLLOW_FINGERPRINTS else None
     self.vf_brake = VfBrakeShaper() if CP.brand == "vinfast" else None
     self.vf_cut_in = VfCutIn(dt) if CP.brand == "vinfast" else None
+    self.vf_roll = VfRollToGap(dt) if CP.brand == "vinfast" else None
 
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
@@ -432,6 +434,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
         self.vf_brake.reset(self.a_desired)
       if self.vf_cut_in is not None:
         self.vf_cut_in.reset()
+      if self.vf_roll is not None:
+        self.vf_roll.reset()
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -514,6 +518,21 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       if self.vf_departure is not None and self.vf_departure.weight > 0.0:
         w = self.vf_departure.weight
         target = w * float(output_a_target_mpc) + (1.0 - w) * target
+      # VinFast: the model stops 7-8 m behind a stopped car and the car then creeps on its own.
+      # Roll on with the MPC to the standstill gap instead, and stop once (see vf_roll_to_gap).
+      if self.vf_roll is not None:
+        model_leads = sm['modelV2'].leadsV3
+        seen = len(model_leads) > 0 and len(model_leads[0].x) > 0 and len(model_leads[0].v) > 0
+        if self.vf_roll.update(
+            v_ego=v_ego, standstill=sm['carState'].standstill,
+            long_pid=sm['controlsState'].longControlState == LongCtrlState.pid, lead=lead,
+            model_lead_prob=float(model_leads[0].prob) if seen else 0.0,
+            model_lead_x=float(model_leads[0].x[0]) if seen else 0.0,
+            model_lead_v=float(model_leads[0].v[0]) if seen else 99.0,
+            stop_gap=vf_stop_lead_gap_m(sm['selfdriveState'].personality, self.CP.carFingerprint),
+            mpc_accel=float(output_a_target_mpc), fcw=self.fcw):
+          self.output_should_stop = False
+          target = self.vf_roll.accel(v_ego, float(self.output_a_target))
       # A timid model still climbs. A lead, a stop, city speed, or a real brake snaps.
       climbing = (v_ego >= HIGHWAY_EXPERIMENTAL_V and not self.output_should_stop and not lead_limiting
                   and float(output_a_target_e2e) >= HIGHWAY_MODEL_BRAKE)
