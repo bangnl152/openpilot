@@ -18,6 +18,7 @@ from openpilot.selfdrive.controls.lib.vn_follow import effective_t_follow, vn_fo
 from openpilot.selfdrive.controls.lib.vf_departure import DEPART_FINGERPRINTS, VfDeparture
 from openpilot.selfdrive.controls.lib.vf_stop_follow import FOLLOW_FINGERPRINTS, VfStopFollow
 from openpilot.selfdrive.controls.lib.vf_brake_shaping import VfBrakeShaper, brake_floor_gain
+from openpilot.selfdrive.controls.lib.vf_cut_in import VfCutIn
 from openpilot.common.swaglog import cloudlog
 
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
@@ -349,6 +350,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.vf_departure = VfDeparture(dt) if CP.carFingerprint in DEPART_FINGERPRINTS else None
     self.vf_follow = VfStopFollow(dt, CP.carFingerprint) if CP.carFingerprint in FOLLOW_FINGERPRINTS else None
     self.vf_brake = VfBrakeShaper() if CP.brand == "vinfast" else None
+    self.vf_cut_in = VfCutIn(dt) if CP.brand == "vinfast" else None
 
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
@@ -428,6 +430,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       if self.vf_brake is not None:
         self.highway_accel = float(self.a_desired)
         self.vf_brake.reset(self.a_desired)
+      if self.vf_cut_in is not None:
+        self.vf_cut_in.reset()
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -562,6 +566,16 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
         # brake that was never applied comes back on the next frames.
         self.a_desired = max(self.a_desired, shaped)
       output_a_target = shaped
+
+    # VinFast: a car that cut in close and is not closing gets a soft brake, not the MPC's
+    # hard one (see vf_cut_in). FCW, a stop, a closing or braking car keep the full brake.
+    if self.vf_cut_in is not None:
+      softened = self.vf_cut_in.update(output_a_target, v_ego=v_ego, lead=sm['radarState'].leadOne,
+                                       fcw=self.fcw, should_stop=self.output_should_stop)
+      if softened > output_a_target:
+        # Same as the brake shaper: keep the MPC on the brake actually published.
+        self.a_desired = max(self.a_desired, softened)
+      output_a_target = softened
 
     for idx in range(2):
       accel_clip[idx] = np.clip(accel_clip[idx], self.prev_accel_clip[idx] - 0.05, self.prev_accel_clip[idx] + 0.05)
