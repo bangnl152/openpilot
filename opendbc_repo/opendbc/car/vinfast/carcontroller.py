@@ -281,3 +281,9 @@ class _AdaptiveTorqueCarController(_PackagedCarController):
 
 _AdaptiveTorqueCarController.__name__ = _AdaptiveTorqueCarController.__qualname__ = "CarController"
 _mod.CarController = _AdaptiveTorqueCarController
+
+# qmpilot long_gate (2026.12.19-04): outermost wrapper, so no longitudinal CAN goes out while
+# stock SCAM ACC is not Active. Lateral (and the adaptive torque hook above) is untouched.
+from opendbc.car.vinfast.long_gate import wrap_car_controller as _wrap_car_controller
+
+_mod.CarController = _wrap_car_controller(_mod.CarController, __name__)
