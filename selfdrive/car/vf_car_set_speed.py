@@ -2,8 +2,8 @@
 
 The shipped params process does not know a new key until it is rebuilt, and
 manager deletes unknown files under /data/params/d. The choice lives in
-/data/qmpilot, same as the other VinFast switches. Missing means off, so
-qmpilot keeps owning the set speed.
+/data/qmpilot, same as the other VinFast switches. Missing means on, so
+VF8 and VF9 follow the car set speed.
 """
 
 import os
@@ -55,7 +55,7 @@ def _atomic_write(dest: Path, text: str) -> None:
 
 
 def car_set_speed_enabled(path=None) -> bool:
-  """Default off. A missing choice keeps qmpilot's own set speed."""
+  """Default on. The first readable 0/1 wins."""
   for dest in _paths(path):
     try:
       parsed = _parse_on(dest.read_text(encoding="utf-8"))
@@ -63,7 +63,7 @@ def car_set_speed_enabled(path=None) -> bool:
       continue
     if parsed is not None:
       return parsed
-  return False
+  return True
 
 
 def set_car_set_speed(on: bool, path=None) -> None:
