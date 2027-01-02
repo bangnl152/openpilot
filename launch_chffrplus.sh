@@ -72,6 +72,11 @@ function launch {
 
   # submodule package symlink so `import jetlink` works on device
   ln -sfn jetlink_repo/jetlink jetlink
+  # with the link on, the comma never runs off the host's USB-C port from boot
+  # (the owner starts ~20 s later); a Wi-Fi dial file leaves the port alone
+  if [ -f /AGNOS ]; then
+    sudo -n bash jetlink/comma/jetlink-root.sh boot /data/params/d/JetlinkLink &
+  fi
 
   # hardware specific init
   if [ -f /AGNOS ]; then

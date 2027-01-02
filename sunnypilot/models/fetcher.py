@@ -137,6 +137,10 @@ class ModelFetcher:
     """
     url = url or self.MODEL_URL
     cache = cache or self.model_cache
+    if cache is self.chestnut_cache and (catalog := self._jetlink_catalog()) is not None:
+      cache.set(catalog)
+      cloudlog.debug("Big-model cache updated from jetlink's model index")
+      return self.model_parser.parse_models(catalog)
     try:
       response = requests.get(url, timeout=10)
 
@@ -149,10 +153,6 @@ class ModelFetcher:
       response.raise_for_status()
 
       json_data = response.json()
-      if cache is self.chestnut_cache:
-        from openpilot.sunnypilot import jetlink_adapter
-        if jetlink_adapter.should_extend_catalog():
-          json_data = jetlink_adapter.extend_catalog(json_data)
       cache.set(json_data)
       cloudlog.debug("Successfully updated models cache")
       return self.model_parser.parse_models(json_data)
@@ -167,6 +167,17 @@ class ModelFetcher:
       cloudlog.exception(f"Unexpected error fetching models: {e}")
 
     return None
+
+  @staticmethod
+  def _jetlink_catalog() -> dict | None:
+    """jetlink's model index as the big-model catalog, with no chestnut fitted;
+    None for sunnypilot's own list (a chestnut, no jetlink, or the index
+    could not be fetched)."""
+    from openpilot.sunnypilot import jetlink_adapter
+    from openpilot.sunnypilot.models.helpers import REQUIRED_JSON_VERSION
+    if not jetlink_adapter.lists_big_models():
+      return None
+    return jetlink_adapter.big_catalog(REQUIRED_JSON_VERSION)
 
   def _bundles(self, cache: ModelCache, url: str, index_offset: int = 0) -> list[custom.ModelManagerSP.ModelBundle]:
     cached_data, is_expired = cache.get()

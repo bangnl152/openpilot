@@ -317,7 +317,7 @@ def main(demo=False):
   CHESTNUT = chestnut_present()
   if not CHESTNUT:
     # before going realtime: prepare() starts tinygrad's device thread
-    jetlink_adapter.prepare()
+    jetlink_adapter.prepare(CHESTNUT)
     # The eGPU saturates a core, so leave realtime scheduling off while it is attached.
     config_realtime_process(7, 54)
 
@@ -382,8 +382,13 @@ def main(demo=False):
       small_model = None
   if model is None:
     model = small_model
-  if (joined := jetlink_adapter.attach(small_model, vipc_client_main.width, vipc_client_main.height)) is not None:
-    model = joined
+  if small_model is not None:
+    # the joining model drives as small_model until the big model is ready
+    unjoined = model
+    model = jetlink_adapter.attach(model, small_model, vipc_client_main.width, vipc_client_main.height)
+    joined = model if model is not unjoined else None
+  else:
+    joined = None
   params.put_bool("ChestnutLoading", False)
   assert model is not None
   cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting")
@@ -391,6 +396,8 @@ def main(demo=False):
   # messaging
   pm = PubMaster(["modelV2", "drivingModelData", "cameraOdometry", "modelDataV2SP"] + (["chestnutState"] if CHESTNUT else []))
   sm = SubMaster(["deviceState", "carState", "roadCameraState", "liveCalibration", "driverMonitoringState", "carControl", "carControlSP", "liveDelay"])
+  # jetlink asks this one whether anything is in control: no reader of its own on carState
+  jetlink_adapter.share_submaster(sm)
 
   publish_state = PublishState()
   chestnut_state = ChestnutState(pm, model.chestnut) if CHESTNUT else None
@@ -510,12 +517,16 @@ def main(demo=False):
       action_delay = DT_MDL / 2 # middle of the interval between model output (current state) and next frame (expected state)
       inputs['action_t'] = np.array([lat_delay + frame_delay + action_delay, long_delay + frame_delay + action_delay], dtype=np.float32)
 
-    model.in_control = jetlink_adapter.in_control(sm)
+    model.v_ego = v_ego  # vf: jetlink's large model allows more held frames below 60 km/h
+    model.steer_deg = sm['carState'].steeringAngleDeg  # vf: jetlink's shadow join takes over near straight
     model.frame_drop_ratio = frame_drop_ratio
 
     mt1 = time.perf_counter()
     try:
       model_output = model.run(bufs, transforms, inputs, prepare_only)
+      if jetlink_adapter.handed_over(model):
+        # a swap or a hand-back stalls a frame or two: those drops are not lag
+        run_count = 0
       if chestnut_state is not None and run_count % round(model.constants.MODEL_FREQ / SERVICE_LIST['chestnutState'].frequency) == 0:
         chestnut_state.send()
     except Exception:

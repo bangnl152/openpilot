@@ -6,7 +6,9 @@
 ## What you need
 
 - An Apple silicon Mac on macOS 15 or later; 16 GB memory recommended.
-- About 3 GB of disk space per model.
+- About 3 GB of disk space per model once prepared, and 4 times the model's
+  size free to download and prepare it (3 GB for a 766 MB model, 7 GB for
+  Lebowski). With less, the download is refused and says what it needs.
 - A comma 3X or comma 4, powered separately.
 - A USB 3 USB-C data cable.
 
@@ -24,10 +26,14 @@ Set up offroad. Keep the comma and Mac online, and the Mac powered and awake.
 
 ## 2. Connect the comma
 
+The comma runs an openpilot fork with Jetlink support (zoompilot, StarPilot).
+The comma's steps and its home-button icon below are zoompilot's; on another
+fork, follow its own docs.
+
 1. **Install zoompilot.** After resetting the comma, enter
-   **`zoompilot/develop`** as the install URL. Already on zoompilot? Select
-   **develop** in **Settings > Software > Target Branch > Non-Prebuilt Branches**.
-   Wait for installation, rebooting, and building to finish.
+   **`zoompilot/main`** as the install URL. Already on zoompilot? Select
+   **main** in **Settings > Software > Target Branch**.
+   Wait for installation and the reboot to finish.
 2. Set **Settings > Models > Jetlink** to **USB**.
    Leave **Big Model** at its default.
 3. Connect the Mac to the comma with the USB cable.
@@ -78,8 +84,16 @@ time you open Jetlink with the comma disconnected.
 <a id="backends"></a>
 <a id="the-server"></a>
 
-Keep **Backend** on **Automatic**. If another app keeps the Neural Engine busy,
-try **CoreML (GPU)**. Click **Restart Server** after changing settings.
+Keep **Backend** on **Automatic**: **Neural Engine Only**, the fastest.
+Neural Engine Only keeps the GPU idle for the least power and
+heat; it runs part of the model in lower precision and nothing checks its
+outputs, so if frames are slow or the driving is off, choose
+Neural Engine + GPU. If another app keeps the Neural Engine busy, try
+**GPU Only**. **Keep CPU Awake** and **Keep GPU Awake** keep a CPU core and the GPU busy
+between frames so the next frame does not wait on either; both are on, and
+Keep CPU Awake shows as part of one core in Activity Monitor. Changing any of
+these restarts the server, unless a comma is connected: then click
+**Restart Server** when the drive is over.
 
 **Benchmark** (Command-3) tests the loaded model without a comma connected.
 

@@ -23,6 +23,13 @@ THROTTLE_COLORS = [
   rl.Color(114, 255, 92, 0),     # HSLF(112/360, 1.0, 0.68, 0.0)
 ]
 
+# vf: the same path while jetlink's big model drives (modelV2.big), in magenta
+BIG_MODEL_THROTTLE_COLORS = [
+  rl.Color(255, 110, 200, 102),  # magenta: no status colour of openpilot's or sunnypilot's is near it
+  rl.Color(255, 140, 215, 89),
+  rl.Color(255, 140, 215, 0),
+]
+
 NO_THROTTLE_COLORS = [
   rl.Color(242, 242, 242, 102), # HSLF(148/360, 0.0, 0.95, 0.4)
   rl.Color(242, 242, 242, 89),  # HSLF(112/360, 0.0, 0.95, 0.35)
@@ -304,7 +311,8 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
     else:
       # Blend throttle/no throttle colors based on transition
       blend_factor = round(self._blend_filter.x * 100) / 100
-      blended_colors = self._blend_colors(NO_THROTTLE_COLORS, THROTTLE_COLORS, blend_factor)
+      big = sm.alive['modelV2'] and sm['modelV2'].big
+      blended_colors = self._blend_colors(NO_THROTTLE_COLORS, BIG_MODEL_THROTTLE_COLORS if big else THROTTLE_COLORS, blend_factor)
       gradient = Gradient(
         start=(0.0, 1.0),  # Bottom of path
         end=(0.0, 0.0),  # Top of path

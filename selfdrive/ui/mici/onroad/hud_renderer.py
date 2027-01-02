@@ -19,6 +19,8 @@ KM_TO_MILE = 0.621371
 CRUISE_DISABLED_CHAR = '–'
 
 SET_SPEED_PERSISTENCE = 2.5  # seconds
+# vf: jetlink's big model driving: the white chestnut tinted as the path is, shown for as long as it drives
+JETLINK_ACTIVE_TINT = (255, 110, 200)  # magenta, as the lane lines and the path
 
 
 @dataclass(frozen=True)
@@ -195,7 +197,14 @@ class HudRenderer(Widget):
       return
 
     loading = ui_state.chestnut_state == ChestnutState.LOADING
-    if loading:
+    # jetlink (a phone or a Jetson, not chestnut hardware) with its big model driving
+    jetlink_active = ui_state.jetlink_view is not None and ui_state.chestnut_state == ChestnutState.ACTIVE
+    tint = (255, 255, 255)
+    if jetlink_active:
+      icon = self._txt_chestnut
+      opacity = 1.0
+      tint = JETLINK_ACTIVE_TINT
+    elif loading:
       icon = self._txt_chestnut
       opacity = 0.35 + 0.65 * (0.5 - 0.5 * math.cos(rl.get_time() * 6.0))
     elif ui_state.chestnut_state in (ChestnutState.UNCOMPILED, ChestnutState.FAILED):
@@ -210,14 +219,14 @@ class HudRenderer(Widget):
     if icon is not self._chestnut_icon:
       self._chestnut_fade_time = rl.get_time()
       self._chestnut_icon = icon
-    visible = loading or rl.get_time() - self._chestnut_fade_time < SET_SPEED_PERSISTENCE
+    visible = loading or jetlink_active or rl.get_time() - self._chestnut_fade_time < SET_SPEED_PERSISTENCE
     alpha = self._chestnut_alpha_filter.update(visible)
     if alpha < 1e-2:
       return
 
     pos = rl.Vector2(rect.x + rect.width - 10 - icon.width,
                      rect.y + rect.height - 14 - (self._txt_wheel.height + icon.height) / 2)
-    rl.draw_texture_ex(icon, pos, 0.0, 1.0, rl.Color(255, 255, 255, int(255 * opacity * alpha)))
+    rl.draw_texture_ex(icon, pos, 0.0, 1.0, rl.Color(*tint, int(255 * opacity * alpha)))
 
   def _draw_steering_wheel(self, rect: rl.Rectangle) -> None:
     wheel_txt = self._txt_wheel_critical if self._show_wheel_critical else self._txt_wheel
