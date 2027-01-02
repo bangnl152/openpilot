@@ -14,7 +14,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import Longi
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
-from openpilot.selfdrive.controls.lib.vn_follow import effective_t_follow, vn_follow_enabled, vn_min_follow_m
+from openpilot.selfdrive.controls.lib.vn_follow import effective_t_follow, vn_min_follow_m
 from openpilot.selfdrive.controls.lib.vf_departure import DEPART_FINGERPRINTS, VfDeparture
 from openpilot.selfdrive.controls.lib.vf_stop_follow import FOLLOW_FINGERPRINTS, VfStopFollow
 from openpilot.selfdrive.controls.lib.vf_brake_shaping import VfBrakeShaper, brake_floor_gain
@@ -95,8 +95,10 @@ VF_HIGHWAY_ACCEL_V = [1.0, 0.4]
 VF_HIGHWAY_DECEL_BP = [30. * CV.KPH_TO_MS, *VF_HIGHWAY_ACCEL_BP]
 VF_HIGHWAY_DECEL_V = [ACCEL_MIN, -1.2, -0.8]
 
-# Set False to restore personality-only T_FOLLOW (no Thông tư 38/2024 floor).
-VN_LEGAL_FOLLOW = True
+# bang-vf9-c4: off, personality-only T_FOLLOW. The switch "VinFast - VN follow distance" is gone
+# and an old /data/qmpilot/VinFastVnFollow file is no longer read. True restores the
+# Thông tư 38/2024 floor (35/55/70/100 m above 60 km/h).
+VN_LEGAL_FOLLOW = False
 
 
 def vf_stop_lead_gap_m(personality, fingerprint=None) -> float:
@@ -474,7 +476,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       else:
         self.mpc.stop_lead_obstacle_adjust_m = vf_stop_lead_adjust_m(
           sm['selfdriveState'].personality, self.CP.carFingerprint)
-      if VN_LEGAL_FOLLOW and vn_follow_enabled():
+      if VN_LEGAL_FOLLOW:
         # Smooth highway floor anchored at Thông tư 38/2024 (35/55/70/100 m).
         # Keep MPC's danger-zone constraint on personality T_FOLLOW so far leads approach gently.
         self.vn_follow_m = vn_min_follow_m(v_ego, self.vn_follow_m)

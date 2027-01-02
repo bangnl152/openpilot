@@ -1,8 +1,7 @@
-"""VinFast adaptive torque (qmpilot 1de272e) on bang-vf9-c4: ON unless /data/qmpilot/VinFastAdaptiveTorque is 0
-(qmpilot cf31e43: missing means on).
+"""VinFast adaptive torque (qmpilot 1de272e) on bang-vf9-c4: always on (no switch; qmpilot cf31e43 defaults it on).
 
-Off, ADAS_EPS_LATE_CON (0x37A) Torq_Fact_Req must be the plain angle curve, 0.5 -> 0.8 at 100 deg on
-VF8/VF9, whatever hints controlsd sends. The CAN tests run the packaged carcontroller / vinfastcan .so
+With no plan hint (plan_accel 0), ADAS_EPS_LATE_CON (0x37A) Torq_Fact_Req must be the plain angle curve,
+0.5 -> 0.8 at 100 deg on VF8/VF9. The CAN tests run the packaged carcontroller / vinfastcan .so
 (comma, or aarch64 python under qemu), like test_vinfast_aol_hold.py.
 """
 import math
@@ -20,51 +19,19 @@ from openpilot.sunnypilot.selfdrive.controls.lib import vinfast_lat_hint
 GearShifter = structs.CarState.GearShifter
 
 
-@pytest.fixture
-def store(tmp_path, monkeypatch):
-  """The switch file in a temp dir, for steer_torque and the shared ADAPTIVE_TORQUE."""
-  monkeypatch.setattr(st, "STORE_DIRS", (tmp_path,))
-  path = tmp_path / st.PARAM
+@pytest.fixture(autouse=True)
+def fresh_boost(monkeypatch):
+  """The shared ADAPTIVE_TORQUE (card's controller updates it) starts from zero in every test."""
   at = st.ADAPTIVE_TORQUE
-  monkeypatch.setattr(at, "param_path", None)
-  monkeypatch.setattr(at, "enabled", st.adaptive_torque_enabled())
   monkeypatch.setattr(at, "boost", 0.0)
   monkeypatch.setattr(at, "err_f", 0.0)
-  monkeypatch.setattr(at, "_check", 0)
-  return path
 
 
-def _switch(on: bool):
-  st.set_adaptive_torque(on)
-  st.ADAPTIVE_TORQUE.enabled = st.adaptive_torque_enabled()
-
-
-# --- the switch ---------------------------------------------------------------
-
-def test_missing_file_is_on(store):
-  # qmpilot cf31e43: missing means on; the switch still turns it off
-  assert not store.exists()
-  assert st.adaptive_torque_enabled()
-  assert st.AdaptiveTorque().enabled
-
-
-def test_switch_round_trip(store):
-  st.set_adaptive_torque(True)
-  assert store.read_text() == "1" and st.adaptive_torque_enabled()
-  st.set_adaptive_torque(False)
-  assert store.read_text() == "0" and not st.adaptive_torque_enabled()
-  store.write_text("garbage")
-  assert st.adaptive_torque_enabled()                                 # unreadable: the default, on
-
-
-def test_switch_is_reread_while_running(store):
-  st.set_adaptive_torque(False)
-  at = st.AdaptiveTorque()
-  assert not at.enabled
-  st.set_adaptive_torque(True)
-  for _ in range(st.PARAM_CHECK_FRAMES):
-    at.update(True, 20.0, 20.0, 1.0, False, False)
-  assert at.enabled
+def test_nothing_reads_an_old_switch_file():
+  # an old /data/qmpilot/VinFastAdaptiveTorque = 0 must not turn it off: nothing reads it any more
+  for name in ("PARAM", "STORE_DIRS", "adaptive_torque_enabled", "set_adaptive_torque"):
+    assert not hasattr(st, name)
+  assert not hasattr(st.AdaptiveTorque(), "enabled")
 
 
 # --- boost logic --------------------------------------------------------------
@@ -78,32 +45,20 @@ def _run(at, n, **kw):
   return out
 
 
-def test_off_never_boosts(store):
-  st.set_adaptive_torque(False)
+def test_no_plan_hint_never_boosts():
   at = st.AdaptiveTorque()
-  assert _run(at, 500, cmd_deg=30.0, actual_deg=10.0, plan_accel=3.0) == 0.0
-  assert at.boost == 0.0 and at.err_f == 0.0
+  assert _run(at, 500, cmd_deg=30.0, actual_deg=10.0, plan_accel=0.0) == 0.0   # the lag term is gated by the plan
+  assert at.boost == 0.0
 
 
-def test_on_boosts_in_a_held_bend(store):
-  st.set_adaptive_torque(True)
+def test_boosts_in_a_held_bend():
   at = st.AdaptiveTorque()
   assert _run(at, 300, plan_accel=1.0) == pytest.approx(0.18)       # ff only, 0.5/s up
   assert _run(at, 30, plan_accel=0.2) == pytest.approx(0.18 - 30 * st.RATE_DOWN * st.DT)  # plan straightens: 0.3/s
   assert _run(at, 300, plan_accel=0.2) == 0.0
 
 
-def test_on_turning_off_drops_the_boost_at_once(store):
-  st.set_adaptive_torque(True)
-  at = st.AdaptiveTorque()
-  assert _run(at, 300) > 0.2
-  st.set_adaptive_torque(False)
-  _run(at, st.PARAM_CHECK_FRAMES)
-  assert at.boost == 0.0
-
-
-def test_driver_on_the_wheel_drops_the_boost_at_once(store):
-  st.set_adaptive_torque(True)
+def test_driver_on_the_wheel_drops_the_boost_at_once():
   at = st.AdaptiveTorque()
   assert _run(at, 300) > 0.2
   assert at.update(True, 20.0, 20.0, 1.6, False, True) == 0.0       # not 0.3/s
@@ -112,8 +67,7 @@ def test_driver_on_the_wheel_drops_the_boost_at_once(store):
 
 
 @pytest.mark.parametrize("why", ["lane_change", "lat_off"])
-def test_lane_change_and_lat_off_let_go_at_0_8_per_s(store, why):
-  st.set_adaptive_torque(True)
+def test_lane_change_and_lat_off_let_go_at_0_8_per_s(why):
   at = st.AdaptiveTorque()
   b0 = _run(at, 300)
   kw = {"lane_change": True} if why == "lane_change" else {"lat_active": False}
@@ -195,9 +149,8 @@ def _curve(angle):
 ANGLES = [0.0, 2.0, -5.0, 10.0, -18.0, 25.0, 30.0, -45.0, 64.5, -83.2, 100.0, 140.0]
 
 
-@pytest.mark.parametrize("hint", [None, 0.0, 1.0, 3.0])
-def test_off_vf9_factor_is_the_plain_curve(store, hint):
-  _switch(False)
+@pytest.mark.parametrize("hint", [None, 0.0])
+def test_no_plan_hint_vf9_factor_is_the_plain_curve(hint):
   _, ci = _build_ci("VINFAST_VF9")
   for _ in range(3):                      # a few passes: any boost state would build up
     for a in ANGLES:
@@ -207,16 +160,14 @@ def test_off_vf9_factor_is_the_plain_curve(store, hint):
 
 
 @pytest.mark.parametrize("fingerprint", ALL_VINFAST_FINGERPRINTS)
-def test_off_can_bytes_ignore_the_hints(store, fingerprint):
-  _switch(False)
+def test_zero_hint_is_the_same_as_no_hint(fingerprint):
   _, ci_a = _build_ci(fingerprint)
   _, ci_b = _build_ci(fingerprint)
   for a in ANGLES:
-    assert _step(ci_a, path=a, plan_accel=None) == _step(ci_b, path=a, plan_accel=2.0)
+    assert _step(ci_a, path=a, plan_accel=None) == _step(ci_b, path=a, plan_accel=0.0)
 
 
-def test_on_vf9_boost_reaches_the_ceiling_and_falls_with_the_driver(store):
-  _switch(True)
+def test_vf9_boost_reaches_the_ceiling_and_falls_with_the_driver():
   _, ci = _build_ci("VINFAST_VF9")
   for _ in range(100):                     # wind the wheel to 15 deg first
     _step(ci, path=15.0)
@@ -225,10 +176,9 @@ def test_on_vf9_boost_reaches_the_ceiling_and_falls_with_the_driver(store):
   for _ in range(200):                     # 2 s in a held bend
     sent, tf = _step(ci, path=15.0, plan_accel=1.6)
   assert tf == pytest.approx(min(0.8, _curve(15.0) + st.MAX_BOOST), abs=0.006)   # 0.545 -> 0.8
-  # driver on the wheel: the boost is gone at once, and the factor is no heavier than with the switch off
+  # driver on the wheel: the boost is gone at once, and the factor is no heavier than with no plan hint
   _, tf = _step(ci, path=15.0, plan_accel=1.6, pressed=True)
   assert st.ADAPTIVE_TORQUE.boost == 0.0
-  _switch(False)
   _, ci_off = _build_ci("VINFAST_VF9")
   for _ in range(100):
     _step(ci_off, path=15.0)

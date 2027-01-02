@@ -28,12 +28,9 @@ too), lifts the cap and keeps only BLINKER_RATE,
 starting from where the wheel is. The rules end above PULL_END_KPH once the output has
 caught up with the model.
 
-On unless /data/qmpilot/VfStopStraight is 0 (the switch "VinFast - Straight
-wheel at stops"). Not /data/params/d: manager deletes unknown keys there.
+Always on for VinFast: the switch "VinFast - Straight wheel at stops" is gone,
+and an old /data/qmpilot/VfStopStraight file is no longer read.
 """
-import os
-from pathlib import Path
-
 from openpilot.common.realtime import DT_CTRL
 
 KPH = 1 / 3.6
@@ -52,44 +49,6 @@ BLINKER_RATE = 0.03       # 1/m per s: ~130 deg/s, a turn from the line
 PULL_END_KPH = 20.0
 PULL_END_GAP = 0.0002     # 1/m: output caught up with the model
 
-PARAM = "VfStopStraight"
-STORE_DIRS = (Path("/data/qmpilot"), Path("/persist/qmpilot"))
-PARAM_PATH = None         # None: STORE_DIRS
-PARAM_CHECK_FRAMES = 100
-
-
-def _paths(path=None) -> list[Path]:
-  if path is not None:
-    return [Path(path)]
-  return [d / PARAM for d in STORE_DIRS]
-
-
-def stop_straight_enabled(path=PARAM_PATH) -> bool:
-  """Default ON. The first readable 0/1 wins."""
-  for p in _paths(path):
-    try:
-      text = p.read_text(encoding="utf-8").strip().lower()
-    except OSError:
-      continue
-    if text in ("0", "false"):
-      return False
-    if text in ("1", "true"):
-      return True
-  return True
-
-
-def set_stop_straight(on: bool, path=PARAM_PATH) -> None:
-  text = "1" if on else "0"
-  for dest in _paths(path):
-    try:
-      dest.parent.mkdir(parents=True, exist_ok=True)
-      tmp = dest.with_name(dest.name + ".tmp")
-      tmp.write_text(text, encoding="utf-8")
-      os.replace(tmp, dest)
-    except OSError:
-      pass
-
-
 def pull_cap(v_kph: float) -> float:
   lo, hi = PULL_CAP_KPH
   if v_kph <= lo:
@@ -100,10 +59,7 @@ def pull_cap(v_kph: float) -> float:
 
 
 class StopStraight:
-  def __init__(self, param_path=PARAM_PATH):
-    self.param_path = param_path
-    self.enabled = stop_straight_enabled(param_path)
-    self._check = 0
+  def __init__(self):
     self.holding = False
     self.pulling = False      # pulling away after a stop: cap + rate limit
     self.driver_turned = False  # the driver took the wheel while pulling away: no cap
@@ -123,16 +79,6 @@ class StopStraight:
 
   def update(self, curvature: float, v_ego: float, a_ego: float, standstill: bool, lat_active: bool,
              blinker: bool = False, steering_pressed: bool = False, dt: float = DT_CTRL) -> float:
-    self._check += 1
-    if self._check >= PARAM_CHECK_FRAMES:
-      self._check = 0
-      self.enabled = stop_straight_enabled(self.param_path)
-
-    if not self.enabled:
-      self.holding = self.pulling = self.driver_turned = False
-      self.out = curvature
-      return curvature
-
     v_kph = float(v_ego) / KPH
     self._update_hold(v_kph, a_ego, standstill, dt)
     if self.pulling and steering_pressed:

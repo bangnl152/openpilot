@@ -10,7 +10,6 @@ import cereal.messaging as messaging
 from cereal import log, custom
 
 from opendbc.car import structs
-from opendbc.car.vinfast.steer_torque import adaptive_torque_enabled
 from openpilot.common.params import Params, UnknownKeyName
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
@@ -32,7 +31,7 @@ class ControlsExt(ModelStateBase):
     self.lane_center_offset = 0.0
     self.lane_centering_e2e_authority = 1.0
     self._update_lane_centering_params()
-    self.vf_adaptive_torque = CP.brand == "vinfast" and adaptive_torque_enabled()
+    self.vf_adaptive_torque = CP.brand == "vinfast"   # plan hints for steer_torque, always on
 
     cloudlog.info("controlsd_ext is waiting for CarParamsSP")
     self.CP_SP = messaging.log_from_bytes(params.get("CarParamsSP", block=True), custom.CarParamsSP)
@@ -68,7 +67,6 @@ class ControlsExt(ModelStateBase):
     if time.monotonic() - self._param_update_time > PARAMS_UPDATE_PERIOD:
       self.blinker_pause_lateral.get_params()
       self._update_lane_centering_params()
-      self.vf_adaptive_torque = self.CP.brand == "vinfast" and adaptive_torque_enabled()
 
       if self.CP.lateralTuning.which() == 'torque':
         self.lat_delay = get_lat_delay(self.params, sm["liveDelay"].lateralDelay)
@@ -123,7 +121,7 @@ class ControlsExt(ModelStateBase):
     CC_SP.intelligentCruiseButtonManagement.sendButton = icbm_src.sendButton
     CC_SP.intelligentCruiseButtonManagement.vTarget = icbm_src.vTarget
 
-    if self.vf_adaptive_torque:   # off: CC_SP stays as before, no plan hints
+    if self.vf_adaptive_torque:
       vinfast_lat_hint.fill_params(CC_SP, sm['modelV2'], sm['carState'])
 
     return CC_SP

@@ -9,16 +9,8 @@ from collections.abc import Callable
 from functools import cache
 
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigToggle, GreyBigButton
-from openpilot.selfdrive.car.vf_car_set_speed import car_set_speed_enabled, set_car_set_speed
-from opendbc.car.vinfast.steer_torque import adaptive_torque_enabled, set_adaptive_torque
-from openpilot.selfdrive.controls.lib.vf_curve_guard import curve_guard_enabled, set_curve_guard
-from openpilot.selfdrive.controls.lib.vf_stop_straight import set_stop_straight, stop_straight_enabled
 from openpilot.selfdrive.controls.lib.vf_limo_start import limo_start_enabled, set_limo_start
-from openpilot.common.vf_switch import (comfort_can_enabled, cpu_freq_guard_enabled, jetlink_lan_ahead_enabled, set_comfort_can,
-                                        set_cpu_freq_guard, set_jetlink_lan_ahead)
-from openpilot.selfdrive.ui.vf_quiet_blip import quiet_blip_enabled, set_quiet_blip
-from openpilot.selfdrive.controls.lib.vn_follow import set_vn_follow, vn_follow_enabled
-from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.brands.vinfast import _reengage_enabled, _set_reengage
+from openpilot.common.vf_switch import comfort_can_enabled, jetlink_lan_ahead_enabled, set_comfort_can, set_jetlink_lan_ahead
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.platform_selector import CAR_LIST_JSON_OUT
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
@@ -121,29 +113,13 @@ class VehicleLayoutMici(NavScroller):
     super().__init__()
     self.set_back_callback(back_callback)
 
-    self._reengage_toggle = BigToggle(tr("auto reengage"), initial_state=_reengage_enabled(), toggle_callback=_set_reengage)
-    self._reengage_toggle.set_enabled(lambda: not ui_state.engaged)
-    self._follow_toggle = BigToggle(tr("vn follow"), initial_state=vn_follow_enabled(), toggle_callback=set_vn_follow)
-    self._follow_toggle.set_enabled(lambda: not ui_state.engaged)
-    self._curve_toggle = BigToggle(tr("curve guard"), initial_state=curve_guard_enabled(), toggle_callback=set_curve_guard)
-    self._curve_toggle.set_enabled(lambda: not ui_state.engaged)
-    self._stop_toggle = BigToggle(tr("straight at stop"), initial_state=stop_straight_enabled(), toggle_callback=set_stop_straight)
-    self._stop_toggle.set_enabled(lambda: not ui_state.engaged)
+    # bang-vf9-c4: only the switches still under test (see brands/vinfast.py)
     self._limo_start_toggle = BigToggle(tr("limo start"), initial_state=limo_start_enabled(), toggle_callback=set_limo_start)
     self._limo_start_toggle.set_enabled(lambda: not ui_state.engaged)
-    self._torque_toggle = BigToggle(tr("adaptive torque"), initial_state=adaptive_torque_enabled(), toggle_callback=set_adaptive_torque)
-    self._torque_toggle.set_enabled(lambda: not ui_state.engaged)
-    self._set_speed_toggle = BigToggle(tr("car set speed"), initial_state=car_set_speed_enabled(), toggle_callback=set_car_set_speed)
-    self._set_speed_toggle.set_enabled(lambda: not ui_state.engaged)
 
-    self._cpu_toggle = BigToggle(tr("cpu freq guard"), initial_state=cpu_freq_guard_enabled(), toggle_callback=set_cpu_freq_guard)
-    self._cpu_toggle.set_enabled(lambda: not ui_state.engaged)
     self._lan_ahead_toggle = BigToggle(tr("jetlink lan udp"), initial_state=jetlink_lan_ahead_enabled(),
                                       toggle_callback=set_jetlink_lan_ahead)
     self._lan_ahead_toggle.set_enabled(lambda: not ui_state.engaged)
-
-    self._quiet_toggle = BigToggle(tr("mute short alert"), initial_state=quiet_blip_enabled(), toggle_callback=set_quiet_blip)
-    self._quiet_toggle.set_enabled(lambda: not ui_state.engaged)
 
     self._climate_toggle = BigToggle(tr("climate over can"), initial_state=comfort_can_enabled(), toggle_callback=set_comfort_can)
     self._climate_toggle.set_enabled(lambda: not ui_state.engaged)
@@ -154,22 +130,12 @@ class VehicleLayoutMici(NavScroller):
     self._vinfast_btn = BigButton(tr("vinfast"), "")
     self._vinfast_btn.set_click_callback(lambda: gui_app.push_widget(self._picker))
 
-    self._scroller.add_widgets([self._vinfast_btn, self._status_card, self._reengage_toggle, self._follow_toggle,
-                                self._curve_toggle, self._stop_toggle, self._limo_start_toggle, self._quiet_toggle,
-                                self._torque_toggle, self._set_speed_toggle, self._cpu_toggle,
+    self._scroller.add_widgets([self._vinfast_btn, self._status_card, self._limo_start_toggle,
                                 self._climate_toggle, self._lan_ahead_toggle])
 
   def show_event(self):
     super().show_event()
-    self._reengage_toggle.set_checked(_reengage_enabled())
-    self._follow_toggle.set_checked(vn_follow_enabled())
-    self._curve_toggle.set_checked(curve_guard_enabled())
-    self._stop_toggle.set_checked(stop_straight_enabled())
     self._limo_start_toggle.set_checked(limo_start_enabled())
-    self._cpu_toggle.set_checked(cpu_freq_guard_enabled())
-    self._quiet_toggle.set_checked(quiet_blip_enabled())
-    self._torque_toggle.set_checked(adaptive_torque_enabled())
-    self._set_speed_toggle.set_checked(car_set_speed_enabled())
     self._climate_toggle.set_checked(comfort_can_enabled())
     self._lan_ahead_toggle.set_checked(jetlink_lan_ahead_enabled())
 
@@ -188,14 +154,7 @@ class VehicleLayoutMici(NavScroller):
     offroad = ui_state.is_offroad()
     selected = (ui_state.params.get("CarPlatformBundle") or {}).get("name")
 
-    self._reengage_toggle.set_value(tr("on") if self._reengage_toggle._checked else tr("off"))
-    self._follow_toggle.set_value(tr("on") if self._follow_toggle._checked else tr("off"))
-    self._curve_toggle.set_value(tr("on") if self._curve_toggle._checked else tr("off"))
-    self._cpu_toggle.set_value(tr("on") if self._cpu_toggle._checked else tr("off"))
     self._lan_ahead_toggle.set_value(tr("on") if self._lan_ahead_toggle._checked else tr("off"))
-    self._stop_toggle.set_value(tr("on") if self._stop_toggle._checked else tr("off"))
-    self._torque_toggle.set_value(tr("on") if self._torque_toggle._checked else tr("off"))
-    self._set_speed_toggle.set_value(tr("on") if self._set_speed_toggle._checked else tr("off"))
     self._climate_toggle.set_value(tr("on") if self._climate_toggle._checked else tr("off"))
 
     status = self._status_text(selected, offroad)

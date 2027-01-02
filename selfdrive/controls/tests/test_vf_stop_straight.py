@@ -7,12 +7,6 @@ KPH = 1 / 3.6
 DT = S.DT_CTRL
 
 
-@pytest.fixture(autouse=True)
-def store(tmp_path, monkeypatch):
-  monkeypatch.setattr(S, "STORE_DIRS", (tmp_path,))
-  return tmp_path / S.PARAM
-
-
 def _run(g, n, k, v_kph, a=0.0, standstill=False, lat=True, blinker=False, pressed=False):
   outs = []
   for _ in range(n):
@@ -22,21 +16,6 @@ def _run(g, n, k, v_kph, a=0.0, standstill=False, lat=True, blinker=False, press
 
 def _stop(g, k=0.0):
   _run(g, 100, k, 0.0, standstill=True)
-
-
-def test_default_on_and_switch(store):
-  assert not store.exists() and S.stop_straight_enabled()
-  S.set_stop_straight(False)
-  assert store.read_text() == "0" and not S.stop_straight_enabled()
-  S.set_stop_straight(True)
-  assert S.stop_straight_enabled()
-
-
-def test_off_passes_through():
-  S.set_stop_straight(False)
-  g = StopStraight()
-  assert _run(g, 100, 0.011, 2.0, a=-0.5)[-1] == 0.011
-  assert _run(g, 100, 0.02, 2.0, a=0.5)[-1] == 0.02
 
 
 @pytest.mark.parametrize("v_kph,a", [(2.0, 0.0), (3.0, 0.3), (5.0, -0.1), (10.0, -1.0), (30.0, -2.0)])
@@ -147,14 +126,6 @@ def test_lat_off_pull_up_to_speed_ends_the_rules():
   _run(g, 1, 0.01, 30.0, a=0.5, lat=False)
   assert not g.pulling
   assert _run(g, 1, 0.01, 30.0)[-1] == 0.01
-
-
-def test_switch_reread():
-  g = StopStraight()
-  S.set_stop_straight(False)
-  _run(g, S.PARAM_CHECK_FRAMES, 0.01, 0.0, standstill=True)
-  assert not g.enabled
-  assert g.update(0.01, 0.0, 0.0, True, True) == 0.01
 
 
 def test_lat_dropping_by_itself_is_not_the_driver():

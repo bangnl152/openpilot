@@ -1,7 +1,6 @@
 """On/off switches kept as /data/qmpilot/<name> = 0/1 (manager deletes unknown keys in /data/params/d).
 
-Used for switches whose consumer lives outside openpilot, e.g. CpuFreqGuard, read by
-vf9-comma-tools/cpufreq-guard/guard.sh.
+Used for Climate over CAN (VfComfortCan) and Jetlink LAN datagrams (JetlinkLanAhead).
 """
 import os
 from pathlib import Path
@@ -32,17 +31,6 @@ def set_switch(name: str, on: bool) -> None:
       os.replace(tmp, dest)
     except OSError:
       pass
-
-
-CPU_FREQ_GUARD = "CpuFreqGuard"
-
-
-def cpu_freq_guard_enabled() -> bool:
-  return switch_enabled(CPU_FREQ_GUARD, True)
-
-
-def set_cpu_freq_guard(on: bool) -> None:
-  set_switch(CPU_FREQ_GUARD, on)
 
 
 # pandad (selfdrive/pandad/vf_comfort_can) sends a climate request on the red panda only while

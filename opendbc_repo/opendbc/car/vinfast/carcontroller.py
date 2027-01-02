@@ -37,10 +37,8 @@ _mod.__spec__ = _spec
 sys.modules[__name__] = _mod
 
 # Host Auto Reengage (plaintext). The packaged controller used to latch popup 3
-# itself; keep that off and run reengage.py on every VinFast. Settings → Vehicle
-# → VinFastReengage turns it off; the car then waits for Resume at every stop.
-from pathlib import Path as _Path
-
+# itself; keep that off and run reengage.py on every VinFast, always (bang-vf9-c4:
+# the VinFastReengage switch is gone and the param is no longer read).
 from opendbc.car.vinfast import steer_torque
 from opendbc.car.vinfast.reengage import LEAD_CLASS_CLOSING, LEAD_CLASS_CRITICAL, VinFastReengage
 
@@ -67,25 +65,6 @@ LEAVE_FAR_DREL_M = {fp: 7.0 for fp in VF6_PLATFORM}
 # its accel inside the MPC gap and a stop object 0.5 m out and moving counts as leaving.
 STOP_FOLLOW_FINGERPRINTS = VF6_PLATFORM | {"VINFAST_VF8", "VINFAST_VF9"}
 CREEP_STOP_LATCH_FINGERPRINTS = VF6_PLATFORM
-
-
-def _reengage_enabled() -> bool:
-  """Vehicle-tab toggle. Missing key stays on; get_bool would read that as off."""
-  try:
-    from openpilot.common.params import Params
-    val = Params().get("VinFastReengage", return_default=True)
-    if val is None:
-      return True
-    if isinstance(val, bool):
-      return val
-    return str(val).strip().lower() in ("1", "true")
-  except Exception:
-    pass
-  path = _Path("/data/params/d/VinFastReengage")
-  try:
-    return path.read_text(encoding="utf-8").strip().lower() in ("1", "true")
-  except OSError:
-    return True
 
 
 _LongCtrlStarting = None
@@ -162,8 +141,6 @@ class CarController:
   def __init__(self, *args, **kwargs):
     self._impl = CarControllerImpl(*args, **kwargs)
     self.reengage = VinFastReengage()
-    self._reengage_enabled = _reengage_enabled()
-    self._reengage_enabled_check = 0
     fingerprint = str(getattr(self._impl.CP, "carFingerprint", ""))
     self._creep_enabled = fingerprint in CREEP_FINGERPRINTS
     self._creep_gap_offset = CREEP_GAP_OFFSET_M.get(fingerprint, 0.0)
@@ -193,13 +170,6 @@ class CarController:
   def update(self, CC, CC_SP, CS, now_nanos):
     if self._adaptive_torque:
       self._update_adaptive_torque(CC, CC_SP, CS)
-    self._reengage_enabled_check += 1
-    if self._reengage_enabled_check >= 50:
-      self._reengage_enabled_check = 0
-      self._reengage_enabled = _reengage_enabled()
-    if not self._reengage_enabled:
-      return self._impl.update(CC, CC_SP, _PopupOff(CS), now_nanos)
-
     popup = int(getattr(CS, "acc_popup_feed", 0) or 0)
     allow_launch = bool(getattr(getattr(CC, "cruiseControl", None), "resume", False))
     standstill = bool(getattr(getattr(CS, "out", CS), "standstill", False))

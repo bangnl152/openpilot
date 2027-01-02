@@ -4,7 +4,7 @@ import numpy as np
 from cereal import car
 from openpilot.common.constants import CV
 from opendbc.car.vinfast.values import is_vf6_safety_platform
-from openpilot.selfdrive.car.vf_car_set_speed import applies_to as _vf8_vf9_set_speed, car_set_speed_enabled
+from openpilot.selfdrive.car.vf_car_set_speed import applies_to as _vf8_vf9_set_speed
 from openpilot.sunnypilot.selfdrive.car.cruise_ext import VCruiseHelperSP
 
 
@@ -57,8 +57,8 @@ class VCruiseHelper(VCruiseHelperSP):
     self._vf8_vf9 = _vf8_vf9_set_speed(CP.carFingerprint)
 
   def _follow_car_set_speed(self) -> bool:
-    """VF6 already follows the car. VF8/VF9 do too when the vehicle switch is on."""
-    return self.vf6_platform or (self._vf8_vf9 and car_set_speed_enabled())
+    """VF6 already follows the car. VF8/VF9 do too (always, no switch)."""
+    return self.vf6_platform or self._vf8_vf9
 
   @property
   def v_cruise_initialized(self):
@@ -70,7 +70,7 @@ class VCruiseHelper(VCruiseHelperSP):
     self.get_minimum_set_speed(is_metric)
     _enabled = self.update_enabled_state(CS, enabled)
 
-    # VF6/VF7 follow ADAS_ACC_TagSpeed. VF8/VF9 do the same when the vehicle switch is on.
+    # VF6/VF7 follow ADAS_ACC_TagSpeed. VF8/VF9 do the same.
     if self._follow_car_set_speed():
       if CS.cruiseState.available:
         if self.CP_SP.pcmCruiseSpeed or self.CP.pcmCruise:

@@ -299,12 +299,9 @@ class Tici(HardwareBase):
     """qmpilot cf31e43: put the big cluster's cap back to its top step when leaving power save.
 
     bang-vf9-c4: same rules as vf9-comma-tools cpufreq-guard/guard.sh, so the two never
-    disagree: off with the "CPU frequency guard" switch (/data/qmpilot/CpuFreqGuard = 0),
-    and left alone while a CPU/GPU thermal zone is at 80 C or more (real heat).
+    disagree: always on (no switch), and left alone while a CPU/GPU thermal zone is at
+    80 C or more (real heat).
     """
-    from openpilot.common.vf_switch import cpu_freq_guard_enabled
-    if not cpu_freq_guard_enabled():
-      return
     policy = '/sys/devices/system/cpu/cpufreq/policy4'
     try:
       with open(f'{policy}/scaling_max_freq') as f:

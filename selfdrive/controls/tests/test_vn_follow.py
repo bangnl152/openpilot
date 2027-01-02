@@ -127,17 +127,31 @@ def test_mpc_settles_at_vn_legal_gap_with_split_danger(v_kph, expected_gap):
   assert end_d == pytest.approx(expected_gap, abs=2.5)
 
 
-def test_planner_splits_danger_factor_for_vinfast_only():
+def _planner_params_at_100(fingerprint):
   v_ms = 100.0 * CV.KPH_TO_MS
   sm = build_sm(v_ego=v_ms, d_rel=80.0, v_lead=v_ms, path_x=150.0, desired_a=0.0,
                 lead_status=True, e2e=False, v_cruise=120.0 * CV.KPH_TO_MS, personality=1)
+  planner = _planner(fingerprint, init_v=v_ms)
+  planner.update(sm)
+  return v_ms, float(planner.mpc.params[0, 4]), float(planner.mpc.params[0, 5]), planner
 
-  vf = _planner("VINFAST_VF6", init_v=v_ms)
-  vf.update(sm)
-  assert float(vf.mpc.params[0, 4]) == pytest.approx((70.0 - STOP_DISTANCE) / v_ms, abs=0.02)
-  assert float(vf.mpc.params[0, 5]) < LEAD_DANGER_FACTOR - 0.05
 
-  honda = _planner("HONDA", init_v=v_ms)
-  honda.update(sm)
-  assert float(honda.mpc.params[0, 4]) == pytest.approx(1.45)
-  assert float(honda.mpc.params[0, 5]) == pytest.approx(LEAD_DANGER_FACTOR)
+def test_vinfast_planner_uses_the_personality_gap():
+  # bang-vf9-c4: the VN legal floor is off (no switch); VinFast gets the same gap as any car
+  for fingerprint in ("VINFAST_VF9", "VINFAST_VF6", "HONDA"):
+    _, t_follow, danger, planner = _planner_params_at_100(fingerprint)
+    assert t_follow == pytest.approx(1.45)
+    assert danger == pytest.approx(LEAD_DANGER_FACTOR)
+    assert planner.vn_follow_m is None
+
+
+def test_planner_splits_danger_factor_for_vinfast_only_when_the_floor_is_restored(monkeypatch):
+  from openpilot.selfdrive.controls.lib import longitudinal_planner
+  monkeypatch.setattr(longitudinal_planner, "VN_LEGAL_FOLLOW", True)
+  v_ms, t_follow, danger, _ = _planner_params_at_100("VINFAST_VF6")
+  assert t_follow == pytest.approx((70.0 - STOP_DISTANCE) / v_ms, abs=0.02)
+  assert danger < LEAD_DANGER_FACTOR - 0.05
+
+  _, t_follow, danger, _ = _planner_params_at_100("HONDA")
+  assert t_follow == pytest.approx(1.45)
+  assert danger == pytest.approx(LEAD_DANGER_FACTOR)
