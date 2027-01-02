@@ -8,6 +8,7 @@ from pathlib import Path
 
 from openpilot.common.params import Params
 from openpilot.selfdrive.car.vf_car_set_speed import car_set_speed_enabled, set_car_set_speed
+from openpilot.selfdrive.controls.lib.vf_curve_guard import curve_guard_enabled, set_curve_guard
 from openpilot.selfdrive.controls.lib.vn_follow import set_vn_follow, vn_follow_enabled
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.brands.base import BrandSettings
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -33,6 +34,11 @@ FOLLOW_TITLE = tr_noop("VinFast - VN follow distance")
 FOLLOW_DESC = tr_noop(
   "Above 60 km/h, keep at least the legal gap (35, 55, 70, or 100 m). "
   "Turn this off to use only the personality gap."
+)
+CURVE_TITLE = tr_noop("VinFast - Curve guard")
+CURVE_DESC = tr_noop(
+  "In curves, keep the car's body off both lane lines when the model cuts or runs wide. "
+  "Turn this off to let the model steer the curve on its own."
 )
 
 
@@ -82,6 +88,13 @@ class VinFastSettings(BrandSettings):
       callback=set_vn_follow,
       enabled=lambda: not ui_state.engaged,
     )
+    self.curve_toggle = toggle_item_sp(
+      lambda: tr(CURVE_TITLE),
+      description=lambda: tr(CURVE_DESC),
+      initial_state=curve_guard_enabled(),
+      callback=set_curve_guard,
+      enabled=lambda: not ui_state.engaged,
+    )
     self.set_speed_toggle = toggle_item_sp(
       lambda: tr(SET_SPEED_TITLE),
       description=lambda: tr(SET_SPEED_DESC),
@@ -89,12 +102,14 @@ class VinFastSettings(BrandSettings):
       callback=set_car_set_speed,
       enabled=lambda: not ui_state.engaged,
     )
-    self.items = [self.reengage_toggle, self.follow_toggle, self.set_speed_toggle]
+    self.items = [self.reengage_toggle, self.follow_toggle, self.curve_toggle, self.set_speed_toggle]
 
   def update_settings(self):
     offroad = not ui_state.engaged
     self.reengage_toggle.action_item.set_enabled(offroad)
     self.follow_toggle.action_item.set_enabled(offroad)
     self.follow_toggle.action_item.set_state(vn_follow_enabled())
+    self.curve_toggle.action_item.set_enabled(offroad)
+    self.curve_toggle.action_item.set_state(curve_guard_enabled())
     self.set_speed_toggle.action_item.set_enabled(offroad)
     self.set_speed_toggle.action_item.set_state(car_set_speed_enabled())

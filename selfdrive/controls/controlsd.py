@@ -17,6 +17,7 @@ from opendbc.car.car_helpers import interfaces
 from opendbc.car.vehicle_model import VehicleModel
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.lane_centering import LaneCenteringController
+from openpilot.selfdrive.controls.lib.vf_curve_guard import CurveGuard, curve_offset_fade
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle, STEER_ANGLE_SATURATION_THRESHOLD
@@ -90,6 +91,7 @@ class Controls(ControlsExt, ModelStateBase):
     self.curvature = 0.0
     self.desired_curvature = 0.0
     self.lane_centering = LaneCenteringController()
+    self.curve_guard = CurveGuard() if self.CP.brand == "vinfast" else None
 
     active_bundle = get_active_bundle(self.params)
     self.use_curvature_tune_model = (
@@ -174,6 +176,8 @@ class Controls(ControlsExt, ModelStateBase):
     if not CC.latActive:
       self.LaC.reset()
       self.lane_centering.reset()
+      if self.curve_guard is not None:
+        self.curve_guard.reset()
     if not CC.longActive:
       self.LoC.reset()
 
@@ -201,14 +205,25 @@ class Controls(ControlsExt, ModelStateBase):
         new_desired_curvature, CS.steeringAngleDeg, v_ego_kph,
       )
 
+    # vf: LaneCenterOffset only on straights; in a bend an offset toward the inside pushes the car over the line
+    lane_center_offset = self.lane_center_offset
+    if self.curve_guard is not None:
+      lane_center_offset *= curve_offset_fade(new_desired_curvature)
     new_desired_curvature = self.lane_centering.update(
       new_desired_curvature, model_v2, CS.vEgo,
       self.lane_centering_enabled,
-      self.lane_center_offset,
+      lane_center_offset,
       self.lane_centering_e2e_authority,
       CC.latActive,
       bool(self.sm.all_checks(['modelV2'])),
     )
+
+    # vf: keep the body off the inside lane line in curves (the big models cut them)
+    if self.curve_guard is not None:
+      new_desired_curvature = self.curve_guard.update(
+        new_desired_curvature, model_v2, CS.vEgo, CC.latActive,
+        blinker=bool(CS.leftBlinker or CS.rightBlinker),
+      )
 
     # Apply lateral offset adjustment for VinFast to shift path left
     # Negative curvature = turn left (shift path left), Positive = turn right (shift path right)
