@@ -14,13 +14,30 @@ While the car still rolls, ask for the plan's brake clipped to a light band,
 moving at a bounded jerk, so it arrives at the stop on a light brake. Once
 standstill, ramp to stopAccel as stock does, to hold. An urgent plan (harder than
 URGENT) or a roll that does not end in time goes straight back to stock.
+
+The last metres can take a while: 3.53 s at 16:52:41 19/12 and 2.96 s at 16:33:31 29/12
+(VN time). With a 2.5 s limit the stock ramp came back just before the car stood: -0.76 and
+-0.49 at the stop, 0.60 / 0.44 m/s² of dip and rock on the IMU. So MAX_ROLL_S is 4.5 s, and
+the lightest brake eases with speed, from ROLL_LIGHT above LIGHT_V[1] to END_LIGHT under
+LIGHT_V[0], as the owner does (13:48:00 02/01: -0.12 over the last 0.5 s, 0.21 m/s² of rock).
 """
 
 ROLL_V = 0.02         # [m/s] under this, or standstill, the car has stopped
-ROLL_LIGHT = -0.2     # [m/s²] lightest brake asked while rolling, so it still stops
+ROLL_LIGHT = -0.2     # [m/s²] lightest brake asked while rolling above LIGHT_V[1]
 URGENT = -0.8         # [m/s²] a plan harder than this is followed as is
 JERK = 1.0            # [m/s³] how fast the rolling brake may change
-MAX_ROLL_S = 2.5      # [s] a stop still rolling after this falls back to stock
+MAX_ROLL_S = 4.5      # [s] a stop still rolling after this falls back to stock
+END_LIGHT = -0.12     # [m/s²] lightest brake at the very end, so it still stops
+LIGHT_V = (0.1, 0.4)  # [m/s] END_LIGHT under LIGHT_V[0], ROLL_LIGHT above LIGHT_V[1]
+
+
+def light_brake(v_ego: float) -> float:
+  lo, hi = LIGHT_V
+  if v_ego >= hi:
+    return ROLL_LIGHT
+  if v_ego <= lo:
+    return END_LIGHT
+  return END_LIGHT + (ROLL_LIGHT - END_LIGHT) * (v_ego - lo) / (hi - lo)
 
 
 class VfLimoStop:
@@ -42,7 +59,7 @@ class VfLimoStop:
       self.rolled += self.dt
 
     if rolling and not self.held and self.rolled <= MAX_ROLL_S and a_target >= URGENT:
-      target = min(a_target, ROLL_LIGHT, 0.0)
+      target = min(a_target, light_brake(v_ego), 0.0)
       step = JERK * self.dt
       return float(min(max(target, last_output - step), last_output + step, 0.0))
 
