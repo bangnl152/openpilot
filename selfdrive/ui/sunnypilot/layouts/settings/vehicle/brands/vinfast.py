@@ -12,7 +12,8 @@ from opendbc.car.vinfast.steer_torque import adaptive_torque_enabled, set_adapti
 from openpilot.selfdrive.controls.lib.vf_curve_guard import curve_guard_enabled, set_curve_guard
 from openpilot.selfdrive.controls.lib.vf_stop_straight import set_stop_straight, stop_straight_enabled
 from openpilot.selfdrive.controls.lib.vf_limo_start import limo_start_enabled, set_limo_start
-from openpilot.common.vf_switch import cpu_freq_guard_enabled, set_cpu_freq_guard
+from openpilot.common.vf_switch import (comfort_can_enabled, cpu_freq_guard_enabled, set_comfort_can,
+                                        set_cpu_freq_guard)
 from openpilot.selfdrive.ui.vf_quiet_blip import quiet_blip_enabled, set_quiet_blip
 from openpilot.selfdrive.controls.lib.vn_follow import set_vn_follow, vn_follow_enabled
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.brands.base import BrandSettings
@@ -59,6 +60,11 @@ QUIET_TITLE = tr_noop("VinFast - Mute short TAKE CONTROL")
 QUIET_DESC = tr_noop(
   "No sound for a TAKE CONTROL IMMEDIATELY that clears by itself within 1 s (locationd / communication blip): "
   "openpilot keeps driving and the text still shows. A soft disable that lasts sounds as usual, then the disengage sound."
+)
+CLIMATE_TITLE = tr_noop("VinFast - Climate over CAN")
+CLIMATE_DESC = tr_noop(
+  "Let the comma send climate requests to the car (fan level, intake, temperature; nothing else) on the red panda, "
+  "e.g. turn the row 3 fan off 30 s after the car starts. Off by default."
 )
 STOP_TITLE = tr_noop("VinFast - Straight wheel at stops")
 STOP_DESC = tr_noop(
@@ -170,8 +176,16 @@ class VinFastSettings(BrandSettings):
       callback=set_car_set_speed,
       enabled=lambda: not ui_state.engaged,
     )
+    self.climate_toggle = toggle_item_sp(
+      lambda: tr(CLIMATE_TITLE),
+      description=lambda: tr(CLIMATE_DESC),
+      initial_state=comfort_can_enabled(),
+      callback=set_comfort_can,
+      enabled=lambda: not ui_state.engaged,
+    )
     self.items = [self.reengage_toggle, self.follow_toggle, self.curve_toggle, self.stop_toggle, self.limo_start_toggle,
-                  self.quiet_toggle, self.torque_toggle, self.set_speed_toggle, self.cpu_toggle]
+                  self.quiet_toggle, self.torque_toggle, self.set_speed_toggle, self.cpu_toggle,
+                  self.climate_toggle]
 
   def update_settings(self):
     offroad = not ui_state.engaged
@@ -192,3 +206,5 @@ class VinFastSettings(BrandSettings):
     self.quiet_toggle.action_item.set_enabled(offroad)
     self.quiet_toggle.action_item.set_state(quiet_blip_enabled())
     self.set_speed_toggle.action_item.set_state(car_set_speed_enabled())
+    self.climate_toggle.action_item.set_enabled(offroad)
+    self.climate_toggle.action_item.set_state(comfort_can_enabled())

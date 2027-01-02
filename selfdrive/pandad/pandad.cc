@@ -7,6 +7,9 @@
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <sys/stat.h>
 #include <memory>
 #include <string>
 #include <thread>
@@ -20,6 +23,7 @@
 #include "common/timing.h"
 #include "common/util.h"
 #include "system/hardware/hw.h"
+#include "selfdrive/pandad/vf_comfort_can.h"
 
 // -- Multi-panda conventions --
 // Ordering:
@@ -175,7 +179,8 @@ void can_send_thread(std::vector<Panda *> pandas, bool fake_send) {
   }
 }
 
-void can_recv(std::vector<Panda *> &pandas, PubMaster *pm) {
+// watch: climate/button frames from the red panda's CAN0 (src == watch_bus) go to vf_comfort's StateWatch too
+void can_recv(std::vector<Panda *> &pandas, PubMaster *pm, vf_comfort::StateWatch *watch = nullptr, long watch_bus = -1) {
   static std::vector<can_frame> raw_can_data;
   {
     bool comms_healthy = true;
@@ -192,6 +197,10 @@ void can_recv(std::vector<Panda *> &pandas, PubMaster *pm) {
       canData[i].setAddress(raw_can_data[i].address);
       canData[i].setDat(kj::arrayPtr((uint8_t*)raw_can_data[i].dat.data(), raw_can_data[i].dat.size()));
       canData[i].setSrc(raw_can_data[i].src);
+      if (watch != nullptr && raw_can_data[i].src == watch_bus && vf_comfort::StateWatch::wanted(raw_can_data[i].address)) {
+        const std::string &d = raw_can_data[i].dat;
+        watch->feed(raw_can_data[i].address, (const uint8_t *)d.data(), d.size(), nanos_since_boot() * 1e-9);
+      }
     }
     pm->send("can", msg);
   }
@@ -253,7 +262,7 @@ void fill_panda_can_state(cereal::PandaState::PandaCanState::Builder &cs, const 
   cs.setCanCoreResetCnt(can_health.can_core_reset_cnt);
 }
 
-std::optional<bool> send_panda_states(PubMaster *pm, const std::vector<Panda *> &pandas, bool close_relay, bool spoofing_started, bool always_offroad, bool mask_vinfast_harness_ignition) {
+std::optional<bool> send_panda_states(PubMaster *pm, const std::vector<Panda *> &pandas, bool close_relay, bool spoofing_started, bool always_offroad, bool mask_vinfast_harness_ignition, int hold_panda = -1) {
   bool ignition_local = false;
   const uint32_t pandas_cnt = pandas.size();
 
@@ -317,7 +326,9 @@ std::optional<bool> send_panda_states(PubMaster *pm, const std::vector<Panda *> 
 
     // SILENT -> NO_OUTPUT was meant to wake buses for fingerprinting; doing it while onroad fights
     // PandaSafety::configureSafetyMode (same tick we may apply vinfast). Only do this offroad.
-    if (close_relay && health.safety_mode_pkt == (uint8_t)(cereal::CarParams::SafetyModel::SILENT)) {
+    // vf_comfort_can: the red panda is on allOutput on purpose for ~0.5 s while it sends a climate request
+    const bool hold = ((int)i == hold_panda);
+    if (!hold && close_relay && health.safety_mode_pkt == (uint8_t)(cereal::CarParams::SafetyModel::SILENT)) {
       panda->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT);
     }
 
@@ -328,7 +339,7 @@ std::optional<bool> send_panda_states(PubMaster *pm, const std::vector<Panda *> 
 
     // NO_OUTPUT when offroad and not driving (!IsOnroad && !deviceState.started).
     bool should_close_relay = always_offroad || close_relay;
-    if (should_close_relay && (health.safety_mode_pkt != (uint8_t)(cereal::CarParams::SafetyModel::NO_OUTPUT))) {
+    if (!hold && should_close_relay && (health.safety_mode_pkt != (uint8_t)(cereal::CarParams::SafetyModel::NO_OUTPUT))) {
       panda->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT);
     }
 
@@ -439,14 +450,14 @@ static void onroad_scan_for_usb_panda(const std::vector<std::string> &connected_
   }
 }
 
-void process_panda_state(std::vector<Panda *> &pandas, PubMaster *pm, bool engaged, bool engaged_mads, bool close_relay, bool spoofing_started, bool always_offroad, bool mask_vinfast_harness_ignition) {
+void process_panda_state(std::vector<Panda *> &pandas, PubMaster *pm, bool engaged, bool engaged_mads, bool close_relay, bool spoofing_started, bool always_offroad, bool mask_vinfast_harness_ignition, int hold_panda = -1) {
   std::vector<std::string> connected_serials;
   for (Panda *p : pandas) {
     connected_serials.push_back(p->hw_serial());
   }
 
   {
-    auto ignition_opt = send_panda_states(pm, pandas, close_relay, spoofing_started, always_offroad, mask_vinfast_harness_ignition);
+    auto ignition_opt = send_panda_states(pm, pandas, close_relay, spoofing_started, always_offroad, mask_vinfast_harness_ignition, hold_panda);
     if (!ignition_opt) {
       LOGE("Failed to get ignition_opt");
       return;
@@ -527,6 +538,65 @@ void process_peripheral_state(Panda *panda, PubMaster *pm, bool no_fan_control) 
   }
 }
 
+// ---- vf_comfort_can: VF9 climate requests on the red panda (see vf_comfort_can.h) ----
+namespace {
+
+const char *kComfortEnable = "/data/qmpilot/VfComfortCan";       // "1" = on; missing = off
+const char *kComfortRequest = "/dev/shm/vf_comfort_can";          // "<addr hex> <payload hex>"
+const char *kComfortResult = "/dev/shm/vf_comfort_can.result";    // outcome, for the bot
+const char *kComfortState = "/dev/shm/vf_comfort_state";          // StateWatch::render(), for vf9-comma-tools/comfort
+
+bool comfort_enabled() {
+  std::ifstream f(kComfortEnable);
+  std::string v;
+  return f && std::getline(f, v) && !v.empty() && v[0] == '1';
+}
+
+void comfort_result(const std::string &text) {
+  const std::string tmp = std::string(kComfortResult) + ".tmp";
+  {
+    std::ofstream f(tmp, std::ios::trunc);
+    f << text << "\n";
+  }
+  std::rename(tmp.c_str(), kComfortResult);
+}
+
+void comfort_write_state(vf_comfort::StateWatch &watch, double now) {
+  const std::string tmp = std::string(kComfortState) + ".tmp";
+  {
+    std::ofstream f(tmp, std::ios::trunc);
+    f << watch.render(now);
+  }
+  std::rename(tmp.c_str(), kComfortState);
+}
+
+// Called at 10 Hz: take a waiting request, if any.
+void comfort_poll(vf_comfort::Sender &sender, bool enabled, double now) {
+  struct stat st;
+  if (stat(kComfortRequest, &st) != 0) return;
+  std::string text;
+  {
+    std::ifstream f(kComfortRequest);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    text = ss.str();
+  }
+  std::remove(kComfortRequest);
+  vf_comfort::Frame frame;
+  std::string why;
+  if (!enabled) {
+    why = "tắt (/data/qmpilot/VfComfortCan khác 1)";
+  } else if (vf_comfort::parse_request(text, &frame, &why) && sender.request(frame, now, &why)) {
+    LOGW("vf_comfort_can: sending %s", vf_comfort::describe(frame).c_str());
+    comfort_result("ok " + vf_comfort::describe(frame));
+    return;
+  }
+  LOGW("vf_comfort_can: refused (%s): %s", why.c_str(), text.c_str());
+  comfort_result("refused " + why);
+}
+
+}  // namespace
+
 void pandad_run(std::vector<Panda *> &pandas) {
   const bool no_fan_control = getenv("NO_FAN_CONTROL") != nullptr;
   const bool spoofing_started = getenv("STARTED") != nullptr;
@@ -552,9 +622,35 @@ void pandad_run(std::vector<Panda *> &pandas) {
   bool apply_car_safety = false;
   bool always_offroad = false;
 
+  // vf_comfort_can: only with a red panda as the second panda (bus 4 = its CAN0)
+  Panda *comfort_panda = nullptr;
+  if (pandas.size() > 1 && (pandas[1]->hw_type == cereal::PandaState::PandaType::RED_PANDA ||
+                            pandas[1]->hw_type == cereal::PandaState::PandaType::RED_PANDA_V2)) {
+    comfort_panda = pandas[1];
+  }
+  vf_comfort::Sender comfort;
+  vf_comfort::StateWatch comfort_watch;
+  bool comfort_on = false;
+  bool comfort_onroad = false;
+  vf_comfort::Io comfort_io;
+  comfort_io.set_safety_mode = [&](uint8_t m) {
+    comfort_panda->set_safety_model((cereal::CarParams::SafetyModel)m);
+  };
+  // where pandad keeps the red panda: silent onroad (no SafetyConfig for it), noOutput offroad
+  comfort_io.resting_mode = [&]() { return comfort_onroad ? vf_comfort::kSilent : vf_comfort::kNoOutput; };
+  comfort_io.send = [&](const vf_comfort::Frame &f) {
+    MessageBuilder cmsg;
+    auto list = cmsg.initEvent().initSendcan(1);
+    list[0].setAddress(f.addr);
+    list[0].setDat(kj::arrayPtr(f.dat.data(), f.dat.size()));
+    list[0].setSrc(comfort_panda->bus_offset);  // the red panda's CAN0
+    comfort_panda->can_send(list.asReader());
+  };
+
   // Main loop: receive CAN data and process states
   while (!do_exit && check_all_connected(pandas)) {
-    can_recv(pandas, &pm);
+    can_recv(pandas, &pm, comfort_panda != nullptr ? &comfort_watch : nullptr,
+             comfort_panda != nullptr ? (long)comfort_panda->bus_offset : -1L);
 
     // Process peripheral state at ~20 Hz (divisor scales with PANDAD_MAIN_HZ)
     if (rk.frame() % peripheral_div == 0) {
@@ -585,7 +681,19 @@ void pandad_run(std::vector<Panda *> &pandas) {
         mask_vinfast_harness_ignition = vinfast_harness_from_params(params);
       }
 
-      process_panda_state(pandas, &pm, engaged, engaged_mads, close_relay, spoofing_started, always_offroad, mask_vinfast_harness_ignition);
+      comfort_onroad = apply_car_safety && !close_relay;
+      if (comfort_panda != nullptr) {
+        if (rk.frame() % (panda_state_div * 10) == 0) comfort_on = comfort_enabled();  // ~1 Hz
+        comfort_poll(comfort, comfort_on, nanos_since_boot() * 1e-9);
+        const double comfort_now = nanos_since_boot() * 1e-9;
+        if (comfort_watch.due(comfort_now)) comfort_write_state(comfort_watch, comfort_now);
+      }
+      process_panda_state(pandas, &pm, engaged, engaged_mads, close_relay, spoofing_started, always_offroad, mask_vinfast_harness_ignition,
+                          (comfort_panda != nullptr && comfort.active()) ? 1 : -1);
+    }
+
+    if (comfort_panda != nullptr) {
+      comfort.tick(nanos_since_boot() * 1e-9, comfort_io);
     }
 
     // Send out peripheralState at ~2 Hz
