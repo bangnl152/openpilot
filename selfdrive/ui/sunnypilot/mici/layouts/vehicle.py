@@ -10,6 +10,7 @@ from functools import cache
 
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigToggle, GreyBigButton
 from openpilot.selfdrive.controls.lib.vf_limo_start import limo_start_enabled, set_limo_start
+from openpilot.selfdrive.controls.lib.vf_limo_stop import set_soft_end, soft_end_enabled
 from openpilot.common.vf_switch import (comfort_can_enabled, jetlink_lan_ahead_enabled, lane_change_20_enabled, set_comfort_can,
                                         set_jetlink_lan_ahead, set_lane_change_20)
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.platform_selector import CAR_LIST_JSON_OUT
@@ -117,6 +118,8 @@ class VehicleLayoutMici(NavScroller):
     # bang-vf9-c4: only the switches still under test (see brands/vinfast.py)
     self._limo_start_toggle = BigToggle(tr("limo start"), initial_state=limo_start_enabled(), toggle_callback=set_limo_start)
     self._limo_start_toggle.set_enabled(lambda: not ui_state.engaged)
+    self._soft_stop_toggle = BigToggle(tr("soft stop end"), initial_state=soft_end_enabled(), toggle_callback=set_soft_end)
+    self._soft_stop_toggle.set_enabled(lambda: not ui_state.engaged)
 
     self._lc20_toggle = BigToggle(tr("lane change 20 km/h"), initial_state=lane_change_20_enabled(),
                                   toggle_callback=set_lane_change_20)
@@ -135,12 +138,13 @@ class VehicleLayoutMici(NavScroller):
     self._vinfast_btn = BigButton(tr("vinfast"), "")
     self._vinfast_btn.set_click_callback(lambda: gui_app.push_widget(self._picker))
 
-    self._scroller.add_widgets([self._vinfast_btn, self._status_card, self._limo_start_toggle,
+    self._scroller.add_widgets([self._vinfast_btn, self._status_card, self._limo_start_toggle, self._soft_stop_toggle,
                                 self._lc20_toggle, self._climate_toggle, self._lan_ahead_toggle])
 
   def show_event(self):
     super().show_event()
     self._limo_start_toggle.set_checked(limo_start_enabled())
+    self._soft_stop_toggle.set_checked(soft_end_enabled())
     self._lc20_toggle.set_checked(lane_change_20_enabled())
     self._climate_toggle.set_checked(comfort_can_enabled())
     self._lan_ahead_toggle.set_checked(jetlink_lan_ahead_enabled())
