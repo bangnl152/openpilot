@@ -57,3 +57,16 @@ def jetlink_lan_ahead_enabled() -> bool:
 
 def set_jetlink_lan_ahead(on: bool) -> None:
   set_switch(JETLINK_LAN_AHEAD, on)
+
+
+# Lane change from 20 km/h instead of 33 km/h (VinFast only; from qmpilot vf-release-c4-tai).
+# On unless set to 0; modeld re-reads it every few seconds.
+LANE_CHANGE_20 = "VfLaneChange20"
+
+
+def lane_change_20_enabled() -> bool:
+  return switch_enabled(LANE_CHANGE_20, True)
+
+
+def set_lane_change_20(on: bool) -> None:
+  set_switch(LANE_CHANGE_20, on)
