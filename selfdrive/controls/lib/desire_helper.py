@@ -1,5 +1,6 @@
 from cereal import car, log, custom
 from openpilot.common.constants import CV
+from openpilot.common.vf_switch import lane_change_20_enabled
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import AutoLaneChangeController, AutoLaneChangeMode
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_desire import LaneTurnController
@@ -9,6 +10,10 @@ LaneChangeDirection = log.LaneChangeDirection
 TurnDirection = custom.ModelDataV2SP.TurnDirection
 
 LANE_CHANGE_SPEED_MIN = 33 * CV.KPH_TO_MS
+# VinFast with the "Lane change from 20 km/h" switch on (qmpilot vf-release-c4-tai).
+# Blinker Pause Lateral, when on, still wins below its own speed: no lateral, no lane change.
+VF_LANE_CHANGE_SPEED_MIN = 20 * CV.KPH_TO_MS
+VF_LC20_READ_FRAMES = 50  # re-read the switch every 50 model frames (~2.5 s)
 LANE_CHANGE_TIME_MAX = 10.
 
 # VinFast C4 carstate latches steeringPressed at STEER_DRIVER_PRESS_NM (2.0) for 15
@@ -74,6 +79,8 @@ class DesireHelper:
     self.lane_turn_direction = TurnDirection.none
     self.vf_lc_nudge_frames = 0
     self._is_vinfast = None
+    self.vf_lc20 = False
+    self._vf_lc20_counter = 0
 
   def _use_vf_lc_nudge(self) -> bool:
     if self._is_vinfast is not None:
@@ -88,6 +95,12 @@ class DesireHelper:
       return False
     return self._is_vinfast
 
+  def lane_change_speed_min(self) -> float:
+    if self._vf_lc20_counter % VF_LC20_READ_FRAMES == 0:
+      self.vf_lc20 = self._use_vf_lc_nudge() and lane_change_20_enabled()
+    self._vf_lc20_counter += 1
+    return VF_LANE_CHANGE_SPEED_MIN if self.vf_lc20 else LANE_CHANGE_SPEED_MIN
+
   @staticmethod
   def get_lane_change_direction(CS):
     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
@@ -97,12 +110,16 @@ class DesireHelper:
     self.lane_turn_controller.update_params()
     v_ego = carstate.vEgo
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
-    below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
+    below_lane_change_speed = v_ego < self.lane_change_speed_min()
 
     # Lane turn controller update
     self.lane_turn_controller.update_lane_turn(blindspot_left=carstate.leftBlindspot, blindspot_right=carstate.rightBlindspot,
                                                left_blinker=carstate.leftBlinker, right_blinker=carstate.rightBlinker, v_ego=v_ego)
     self.lane_turn_direction = self.lane_turn_controller.get_turn_direction()
+    # Lane change from 20 km/h: while Lane Turn Desire is commanding a turn, the blinker means "turn",
+    # so no lane change (otherwise the desire flips turn <-> lane change with every blinker flash).
+    if self.vf_lc20 and self.lane_turn_direction != TurnDirection.none:
+      below_lane_change_speed = True
 
     if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX or self.alc.lane_change_set_timer == AutoLaneChangeMode.OFF:
       self.lane_change_state = LaneChangeState.off
