@@ -15,6 +15,7 @@ from openpilot.system import micd
 from openpilot.system.hardware import HARDWARE
 
 from openpilot.sunnypilot.selfdrive.ui.quiet_mode import QuietMode
+from openpilot.selfdrive.ui.vf_quiet_blip import QuietBlip
 
 SAMPLE_RATE = 48000
 SAMPLE_BUFFER = 4096 # (approx 100ms)
@@ -87,6 +88,7 @@ class Soundd(QuietMode):
     self.ramp_start_time = 0.
 
     self.selfdrive_timeout_alert = False
+    self.quiet_blip = QuietBlip(AudibleAlert.warningSoft, AudibleAlert.none)
 
     self.spl_filter_weighted = FirstOrderFilter(0, 2.5, FILTER_DT, initialized=False)
 
@@ -142,7 +144,8 @@ class Soundd(QuietMode):
 
   def get_audible_alert(self, sm):
     if sm.updated['selfdriveState']:
-      new_alert = sm['selfdriveState'].alertSound.raw
+      ss = sm['selfdriveState']
+      new_alert = self.quiet_blip.filter(ss.alertSound.raw, str(ss.state), time.monotonic())
       self.update_alert(new_alert)
     elif check_selfdrive_timeout_alert(sm):
       self.update_alert(AudibleAlert.warningImmediate)

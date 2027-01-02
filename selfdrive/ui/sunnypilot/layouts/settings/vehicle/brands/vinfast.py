@@ -12,6 +12,7 @@ from opendbc.car.vinfast.steer_torque import adaptive_torque_enabled, set_adapti
 from openpilot.selfdrive.controls.lib.vf_curve_guard import curve_guard_enabled, set_curve_guard
 from openpilot.selfdrive.controls.lib.vf_stop_straight import set_stop_straight, stop_straight_enabled
 from openpilot.common.vf_switch import cpu_freq_guard_enabled, set_cpu_freq_guard
+from openpilot.selfdrive.ui.vf_quiet_blip import quiet_blip_enabled, set_quiet_blip
 from openpilot.selfdrive.controls.lib.vn_follow import set_vn_follow, vn_follow_enabled
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.brands.base import BrandSettings
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -52,6 +53,11 @@ CPU_TITLE = tr_noop("CPU frequency guard")
 CPU_DESC = tr_noop(
   "Some boots cap the big CPU cores at 1.69 GHz and openpilot starts to lag. While driving, put them back "
   "to full speed when the CPU is not hot (checked every 30 s, never against real heat)."
+)
+QUIET_TITLE = tr_noop("VinFast - Mute short TAKE CONTROL")
+QUIET_DESC = tr_noop(
+  "No sound for a TAKE CONTROL IMMEDIATELY that clears by itself within 1 s (locationd / communication blip): "
+  "openpilot keeps driving and the text still shows. A soft disable that lasts sounds as usual, then the disengage sound."
 )
 STOP_TITLE = tr_noop("VinFast - Straight wheel at stops")
 STOP_DESC = tr_noop(
@@ -135,6 +141,13 @@ class VinFastSettings(BrandSettings):
       callback=set_cpu_freq_guard,
       enabled=lambda: not ui_state.engaged,
     )
+    self.quiet_toggle = toggle_item_sp(
+      lambda: tr(QUIET_TITLE),
+      description=lambda: tr(QUIET_DESC),
+      initial_state=quiet_blip_enabled(),
+      callback=set_quiet_blip,
+      enabled=lambda: not ui_state.engaged,
+    )
     self.set_speed_toggle = toggle_item_sp(
       lambda: tr(SET_SPEED_TITLE),
       description=lambda: tr(SET_SPEED_DESC),
@@ -142,7 +155,7 @@ class VinFastSettings(BrandSettings):
       callback=set_car_set_speed,
       enabled=lambda: not ui_state.engaged,
     )
-    self.items = [self.reengage_toggle, self.follow_toggle, self.curve_toggle, self.stop_toggle, self.torque_toggle, self.set_speed_toggle, self.cpu_toggle]
+    self.items = [self.reengage_toggle, self.follow_toggle, self.curve_toggle, self.stop_toggle, self.quiet_toggle, self.torque_toggle, self.set_speed_toggle, self.cpu_toggle]
 
   def update_settings(self):
     offroad = not ui_state.engaged
@@ -158,4 +171,6 @@ class VinFastSettings(BrandSettings):
     self.set_speed_toggle.action_item.set_enabled(offroad)
     self.cpu_toggle.action_item.set_enabled(offroad)
     self.cpu_toggle.action_item.set_state(cpu_freq_guard_enabled())
+    self.quiet_toggle.action_item.set_enabled(offroad)
+    self.quiet_toggle.action_item.set_state(quiet_blip_enabled())
     self.set_speed_toggle.action_item.set_state(car_set_speed_enabled())
